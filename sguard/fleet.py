@@ -18,3 +18,32 @@ def inventory(scope: dict, exclusions: dict) -> set[tuple[str, str]]:
     if not result:
         raise ValueError("empty inventory")
     return result
+
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Proof:
+    revision: str
+    seen: int
+    blocked: bool
+    effects: int
+    healthy: bool
+    notified: bool
+    rollback: bool
+    independent: bool
+
+
+def evidence(expected: dict, proofs: dict, now: int, ttl: int) -> set:
+    if not expected or type(ttl) is not int or ttl <= 0:
+        raise ValueError("unknown coverage")
+    gaps = set(expected) ^ set(proofs)
+    for key in set(expected) & set(proofs):
+        p = proofs[key]
+        if (not expected[key] or p.revision != expected[key] or type(p.seen) is not int
+                or not 0 <= now - p.seen <= ttl or type(p.effects) is not int or p.effects != 0
+                or not all(v is True for v in (p.blocked, p.healthy, p.notified,
+                                               p.rollback, p.independent))):
+            gaps.add(key)
+    return gaps
