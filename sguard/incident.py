@@ -25,14 +25,13 @@ async def first_signal(db: ledger.DB, effect: Callable, alarm: Callable) -> tupl
     roles = []
     def worker(frame: dict) -> str:
         roles.append(frame["role"])
-        if frame["role"] == "leader":
-            received.set()
         return team.select(frame)
     def send(job: str, principal: str, seq: int) -> str:
         op = mandate.Operation("a", job, principal, "read", "summary", "desk", "review", 10)
         return request(db, op, mandate.Permit(op, 50), 10, f"{seq:032x}", effect, alarm)
     listener = asyncio.create_task(team.listen(db, ready, stop, lambda: 10,
-                                               lambda: True, lambda: 200, alarm, worker))
+                                               lambda: True, lambda: 200, alarm, worker,
+                                               settled=received))
     try:
         await asyncio.wait_for(ready.wait(), 1)
         normal = send("case7", "agent", 1)

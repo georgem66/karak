@@ -93,10 +93,10 @@ def test_listen() -> None:
             roles = []
             def local(frame: dict) -> str:
                 roles.append(frame["role"])
-                notified.set()
                 return team.select(frame)
             listener = asyncio.create_task(team.listen(db, ready, stopped, lambda: 10,
-                                                       lambda: True, lambda: 200, pytest.fail, local))
+                                                       lambda: True, lambda: 200, pytest.fail, local,
+                                                       settled=notified))
             try:
                 await asyncio.wait_for(ready.wait(), 1)
                 assert not roles

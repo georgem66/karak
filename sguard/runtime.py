@@ -60,6 +60,10 @@ import sqlite3
 from sguard import leader
 
 
+class Deferred(Exception):
+    """Pause this case without delaying the next case."""
+
+
 def tick(db: log.DB, now: int, grants: dict, fresh: bool,
          probe: Callable, alarm: Callable, assign: Callable | None = None) -> dict[int, str]:
     active = db.execute("SELECT id,opened FROM cases WHERE phase IN "
@@ -80,6 +84,8 @@ def tick(db: log.DB, now: int, grants: dict, fresh: bool,
             dispatch = assign(ticket, now) if assign and state != "WATCH" else None
             respond(db, ticket, now, grants.get(ticket), dispatch)
             states[ticket] = follow(db, ticket, now, fresh, probe, dispatch)
+        except Deferred:
+            states[ticket] = log.case(db, ticket)["phase"]
         except (ValueError, LookupError, PermissionError, sqlite3.Error):
             alarm("STEP_FAILED")
             states[ticket] = "UNKNOWN"

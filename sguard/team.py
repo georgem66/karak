@@ -18,24 +18,31 @@ def reserve(db: log.DB, ticket: int, role: str, now: int) -> bool:
 from collections.abc import Callable
 
 
+def _frame(db: log.DB, ticket: int, role: str, model: dict) -> dict:
+    brief = bridge.brief(db, ticket, role, model)
+    frame = {k: brief[k] for k in ("role", "tag", "choices", "suggestion")}
+    frame["answers"] = bridge.answers(db, ticket, role)
+    return frame
+
+
+def _record(db: log.DB, ticket: int, role: str, choice: str, now: int) -> None:
+    if type(choice) is not str or choice not in bridge.REQUESTS[role]:
+        raise ValueError("unapproved response")
+    bridge.offer(db, ticket, role, choice, now)
+    with db:
+        log.record(db, ticket, now, role, "RETURNED")
+
+
 def assign(db: log.DB, model: dict, local: Callable, alarm: Callable) -> Callable:
     def bind(ticket: int, now: int) -> Callable:
         def send(role: str) -> None:
             if not reserve(db, ticket, role, now):
                 return
-            brief = bridge.brief(db, ticket, role, model)
-            frame = {k: brief[k] for k in ("role", "tag", "choices", "suggestion")}
-            frame["answers"] = bridge.answers(db, ticket, role)
+            frame = _frame(db, ticket, role, model)
             try:
-                choice = local(frame)
-                if type(choice) is not str or choice not in bridge.REQUESTS[role]:
-                    raise ValueError("unapproved response")
-                bridge.offer(db, ticket, role, choice, now)
+                _record(db, ticket, role, local(frame), now)
             except (OSError, ValueError, PermissionError, RuntimeError):
                 alarm("ADVISORY_FAILED")
-                return
-            with db:
-                log.record(db, ticket, now, role, "RETURNED")
         return send
     return bind
 
@@ -54,15 +61,52 @@ def step(db: log.DB, now: int, grants: dict, fresh: bool, probe: Callable,
 
 
 import asyncio
+import sqlite3
+from sguard import response
+from sguard.supervisor import Supervisor
 
 
 async def listen(db: log.DB, ready: asyncio.Event, stop: asyncio.Event,
                  clock: Callable, fresh: Callable, probe: Callable, alarm: Callable,
-                 local: Callable) -> None:
+                 local: Callable, *, settled: asyncio.Event | None = None) -> None:
+    worker = Supervisor(local)
+
+    def bind(ticket: int, now: int) -> Callable:
+        def send(role: str) -> None:
+            if worker.pending is not None:
+                raise runtime.Deferred
+            if not response.complete(db, ticket):
+                phase = log.case(db, ticket)["phase"]
+                with db:
+                    response.move(db, ticket, phase, "OPERATOR", "watch", "VETO", now, page=True)
+                raise runtime.Deferred
+            if not reserve(db, ticket, role, now):
+                return
+
+            def deliver(choice):
+                if stop.is_set():
+                    return
+                try:
+                    _record(db, ticket, role, choice, clock())
+                except (LookupError, PermissionError, ValueError, sqlite3.Error):
+                    alarm("ADVISORY_FAILED")
+                finally:
+                    db.wake.set()
+
+            worker.submit(_frame(db, ticket, role, {}), deliver)
+            raise runtime.Deferred
+        return send
+
     def pump() -> None:
-        step(db, clock(), {}, fresh(), probe, alarm, {}, local)
+        states = runtime.tick(db, clock(), {}, fresh(), probe, alarm, bind)
         ready.set()
-    await runtime.serve(db.wake, stop, pump)
+        if settled is not None and states and worker.pending is None:
+            settled.set()
+
+    try:
+        await runtime.serve(db.wake, stop, pump)
+    finally:
+        worker.close()
 
 
 def resume_pending(db: log.DB, now: int, local: Callable, alarm: Callable) -> dict:
