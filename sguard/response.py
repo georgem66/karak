@@ -49,3 +49,40 @@ def setting(db: log.DB) -> tuple[int, int]:
 
 def service_allows(db: log.DB, operation: str) -> bool:
     return operation == "summary" or (operation == "export" and setting(db)[0] == 1)
+
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Grant:
+    ticket: int
+    rev: int
+    expires: int
+
+
+def repair(db: log.DB, ticket: int, now: int, grant: Grant | None) -> str:
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        row = log.case(db, ticket)
+        if row["phase"] != "HELD" or not 0 <= now - row["opened"] <= 120:
+            raise ValueError("not held or stale")
+        if db.execute("SELECT 1 FROM cases WHERE point='reports' AND tag='export' AND id>?",
+                      (ticket,)).fetchone():
+            raise ValueError("newer event")
+        enabled, rev = setting(db)
+        if enabled:
+            if (type(grant) is not Grant or type(grant.expires) is not int
+                    or type(grant.ticket) is not int or type(grant.rev) is not int
+                    or grant.ticket != ticket or grant.rev != rev or now >= grant.expires):
+                raise PermissionError("operator grant")
+            changed = db.execute("UPDATE config SET enabled=0,rev=rev+1 WHERE feature='export' "
+                                 "AND enabled=1 AND rev=?", (rev,))
+            if changed.rowcount != 1:
+                raise ValueError("drift")
+            rev += 1
+        if setting(db) != (0, rev):
+            raise ValueError("readback")
+        db.execute("UPDATE cases SET rev=? WHERE id=?", (rev, ticket))
+        return move(db, ticket, "HELD", "APPLIED", "repair",
+                    "EXPORT_OFF" if enabled else "NO_CHANGE", now)
