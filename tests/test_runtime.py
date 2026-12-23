@@ -87,3 +87,17 @@ def test_drill() -> None:
         "denied": 403, "effects": 0, "revision": 3, "receipts": 12,
         "reviews": ["integrity", "prevention", "stability"], "phase": "CLOSED",
     }
+
+
+def test_supervise() -> None:
+    with closing(log.open_db()) as db:
+        required = {"reports": "block", "desk": "observe"}
+        keys = {"desk": "d" * 32}
+        for now in (40, 45):
+            gaps = runtime.supervise(db, required, {"reports": now}, {"reports": now}, keys, now)
+            assert gaps == {"desk": "missing"}
+        assert log.case(db, 1)["tag"] == "gap"
+        assert db.execute("SELECT count(*) FROM cases").fetchone()[0] == 1
+        assert runtime.supervise(db, required, {"desk": 46, "reports": 46},
+                                 {"reports": 46}, {}, 46) == {}
+        assert log.case(db, 1)["phase"] == "NOTICE"
