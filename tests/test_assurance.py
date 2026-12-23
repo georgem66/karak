@@ -17,3 +17,12 @@ def test_release() -> None:
                     (replace(items[0], state="UNKNOWN"), *items[1:])):
         assert a.release("rev1", "pkg1", changed, 10, 5) == "HOLD"
     assert a.release("rev1", "pkg1", items, 16, 5) == "HOLD"
+
+
+def test_triage() -> None:
+    assert a.triage("MATCH", True, True) == ("HOLD", "URGENT")
+    assert a.triage("MATCH", False, True) == ("HOLD", "REMEDIATE")
+    assert a.triage("NOT_AFFECTED", True, True) == ("REVIEW", "RECORD")
+    for result in ("UNKNOWN", "", "other"):
+        assert a.triage(result, False, True) == ("HOLD", "CHECK")
+    assert a.triage("NOT_AFFECTED", False, False) == ("HOLD", "CHECK")
