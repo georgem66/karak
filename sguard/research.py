@@ -77,3 +77,13 @@ def fit(rows: list[Example], approved: frozenset[Card]) -> dict[tuple, str]:
         if len(best) == 1 or best[0][1] > best[1][1]:
             model[key] = best[0][0]
     return model
+
+
+def score(train: list[Example], hold: list[Example],
+          approved: frozenset[Card]) -> tuple[int, int, int]:
+    if not train or not hold or {r[0] for r in train} & {r[0] for r in hold}:
+        raise ValueError("invalid split")
+    model = fit(train, approved)
+    fit(hold, approved)
+    pairs = [(model.get((role, tag)), label) for _, _, role, tag, label in hold]
+    return sum(a == b for a, b in pairs), sum(a is None for a, _ in pairs), len(pairs)
