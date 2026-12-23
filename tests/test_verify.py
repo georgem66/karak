@@ -98,3 +98,29 @@ def test_review() -> None:
         with db:
             log.record(db, ticket, 16, "integrity", "ASSIGNED")
         assert audit.review(db, ticket, 3, 16, "integrity") == "OPERATOR"
+
+
+def test_patrol(tmp_path: Path) -> None:
+    path = tmp_path / "guard.sqlite"
+    with closing(log.open_db(path)) as db:
+        ticket = sealed(db)
+        health(db, ticket)
+        for role in audit.ROLES:
+            audit.review(db, ticket, 3, 75, role)
+    with closing(log.open_db(path)) as db:
+        assert audit.patrol(db, ticket, 80, True) == "WATCH"
+        with db:
+            db.execute("UPDATE config SET enabled=1,rev=4 WHERE feature='export'")
+        assert audit.patrol(db, ticket, 81, True) == "OPERATOR"
+        assert log.feed(db, ticket)[-1][-1] == "REOPEN"
+    with closing(log.open_db()) as db:
+        ticket = sealed(db)
+        health(db, ticket)
+        for role in audit.ROLES:
+            audit.review(db, ticket, 3, 75, role)
+        assert audit.patrol(db, ticket, 85, True) == "WATCH"
+        assert audit.patrol(db, ticket, 86, True) == "OPERATOR"
+        assert log.feed(db, ticket)[-1][-1] == "REOPEN"
+    for now, fresh in ((136, True), (30, False)):
+        with closing(log.open_db()) as db:
+            assert audit.patrol(db, sealed(db), now, fresh) == "OPERATOR"
