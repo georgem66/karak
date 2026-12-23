@@ -62,3 +62,11 @@ def test_contexts(tmp_path: Path) -> None:
     site, client = relay.contexts(tmp_path)
     assert site.verify_mode == client.verify_mode == ssl.CERT_REQUIRED
     assert client.check_hostname and site.minimum_version == ssl.TLSVersion.TLSv1_3
+
+
+def test_listener(tmp_path: Path) -> None:
+    certificates(tmp_path)
+    site, _ = relay.contexts(tmp_path)
+    with relay.listener(site, "soc", tmp_path / "inbox.sqlite") as server:
+        assert server.server_address[0] == "127.0.0.1"
+        assert server.server_address[1] > 0
