@@ -15,6 +15,8 @@ class Supervisor:
         self.failed = False
 
     def submit(self, frame: dict, deliver: Callable) -> None:
+        if self.pending is not None or self.failed:
+            raise RuntimeError("worker unavailable")
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.timeout
 
@@ -22,7 +24,10 @@ class Supervisor:
             if self.pending is timer:
                 timer.cancel()
                 self.pending = None
-                deliver(choice if loop.time() < deadline else None)
+                if choice is None or loop.time() >= deadline:
+                    self.failed = True
+                    choice = None
+                deliver(choice)
 
         def run():
             try:
@@ -42,6 +47,7 @@ class Supervisor:
             finish(None)
 
     def close(self) -> None:
+        self.failed = True
         if self.pending is not None:
             self.pending.cancel()
             self.pending = None
