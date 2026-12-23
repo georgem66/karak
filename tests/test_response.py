@@ -32,3 +32,13 @@ def test_scope() -> None:
             crew.scope(db, passive, 12)
         admit(db, passive, leader.Term("primary", 1), 12)
         assert crew.scope(db, passive, 13) == "OPERATOR"
+
+
+def test_contain() -> None:
+    with closing(log.open_db()) as db:
+        ticket = attempt(db)
+        with pytest.raises(ValueError):
+            crew.contain(db, ticket, 11)
+        crew.scope(db, ticket, 11)
+        assert crew.contain(db, ticket, 12) == "HELD"
+        assert log.feed(db, ticket)[-1][2:] == ("control", "DENY_ACTIVE")
