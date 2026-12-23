@@ -35,3 +35,16 @@ def test_intercept(tmp_path) -> None:
         assert watch.intercept(db, ("site1", "user8"), "print", True, profile,
                                "4" * 32, 4, effects.append, alarms.append) == "ALLOW"
         assert effects == ["read", "print"] and not alarms
+
+
+def test_challenge() -> None:
+    roles = []
+    def worker(frame: dict) -> str:
+        roles.append(frame["role"])
+        return frame["choices"][0]
+    with closing(ledger.open_db()) as db:
+        result = watch.challenge(db, worker)
+        assert result == (["read"], ["ALLOW", "HOLD", "HOLD"], 0)
+        assert roles[0] == "leader"
+        assert ledger.case(db, 1)["phase"] == "OPERATOR"
+        assert ledger.case(db, 2)["phase"] == "OPERATOR"
