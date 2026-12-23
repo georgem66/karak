@@ -79,3 +79,11 @@ def test_serve() -> None:
         await asyncio.wait_for(task, timeout=1)
         assert seen == [1, 1]
     asyncio.run(exercise())
+
+
+def test_drill() -> None:
+    from sguard import drill
+    assert drill.run() == {
+        "denied": 403, "effects": 0, "revision": 3, "receipts": 12,
+        "reviews": ["integrity", "prevention", "stability"], "phase": "CLOSED",
+    }
