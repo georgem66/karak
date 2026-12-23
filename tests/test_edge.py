@@ -30,3 +30,15 @@ def test_protect() -> None:
         db.close()
         assert send(edge.Call(None, "GET", "/private")) == 403
         assert alarms == ["LOCAL_STORE_DOWN"] and calls == [1]
+
+
+def test_wsgi() -> None:
+    codes, calls = [], []
+    with closing(log.open_db()) as db:
+        app = edge.wsgi(db, lambda: calls.append(1), pytest.fail)
+        env = {"REQUEST_METHOD": "GET", "PATH_INFO": "/summary", "HTTP_X_USER": "reader"}
+        for request in (env, {**env, "guard.actor": "reader"},
+                        {**env, "guard.actor": "reader", "HTTP_TRANSFER_ENCODING": "chunked"}):
+            list(app(request, lambda status, headers: codes.append(status)))
+        assert codes == ["403 Forbidden", "200 OK", "403 Forbidden"]
+        assert len(calls) == 1
