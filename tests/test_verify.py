@@ -75,3 +75,26 @@ def test_stability() -> None:
         for ts in (15, 25, 45, 55, 65, 75):
             audit.sample(db, ticket, 3, ts, lambda: 200)
         assert not audit.stability(db, ticket, 3, 75)
+
+
+def test_review() -> None:
+    with closing(log.open_db()) as db:
+        ticket = sealed(db)
+        with pytest.raises(PermissionError):
+            audit.review(db, ticket, 3, 15, "repair")
+        health(db, ticket)
+        assert audit.review(db, ticket, 3, 75, "integrity") == "VERIFY"
+        with pytest.raises(ValueError):
+            audit.review(db, ticket, 3, 75, "integrity")
+        assert audit.review(db, ticket, 3, 75, "prevention") == "VERIFY"
+        assert audit.review(db, ticket, 3, 75, "stability") == "WATCH"
+        assert log.feed(db, ticket)[-1][-1] == "VERIFIED"
+    with closing(log.open_db()) as db:
+        ticket = sealed(db)
+        audit.sample(db, ticket, 3, 15, lambda: 503)
+        assert audit.review(db, ticket, 3, 75, "stability") == "OPERATOR"
+    with closing(log.open_db()) as db:
+        ticket = sealed(db)
+        with db:
+            log.record(db, ticket, 16, "integrity", "ASSIGNED")
+        assert audit.review(db, ticket, 3, 16, "integrity") == "OPERATOR"
