@@ -22,3 +22,22 @@ def test_reserve(tmp_path: Path) -> None:
     with closing(log.open_db(path)) as db:
         assert not team.reserve(db, ticket, "leader", 12)
         assert log.feed(db, ticket)[-1][2:] == ("leader", "ASSIGNED")
+
+
+def test_assign() -> None:
+    with closing(log.open_db()) as db:
+        ticket = attempt(db)
+        frames, alarms = [], []
+        def local(frame: dict) -> str:
+            frames.append(frame)
+            return "DELIVERY" if frame["role"] == "leader" else "PRIVATE"
+        send = team.assign(db, {}, local, alarms.append)(ticket, 11)
+        send("leader")
+        send("leader")
+        send("triage")
+        assert len(frames) == 2
+        assert set(frames[0]) == {"role", "tag", "choices", "answers", "suggestion"}
+        assert frames[1]["answers"] == ["DELIVERY_UNCONFIRMED"]
+        assert alarms == ["ADVISORY_FAILED"]
+        assert "PRIVATE" not in "".join(db.iterdump())
+        assert log.case(db, ticket)["phase"] == "OPEN"
