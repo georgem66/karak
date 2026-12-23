@@ -51,3 +51,15 @@ def select(frame: dict) -> str:
 def step(db: log.DB, now: int, grants: dict, fresh: bool, probe: Callable,
          alarm: Callable, model: dict, local: Callable = select) -> dict:
     return runtime.tick(db, now, grants, fresh, probe, alarm, assign(db, model, local, alarm))
+
+
+import asyncio
+
+
+async def listen(db: log.DB, ready: asyncio.Event, stop: asyncio.Event,
+                 clock: Callable, fresh: Callable, probe: Callable, alarm: Callable,
+                 local: Callable) -> None:
+    def pump() -> None:
+        step(db, clock(), {}, fresh(), probe, alarm, {}, local)
+        ready.set()
+    await runtime.serve(db.wake, stop, pump)
