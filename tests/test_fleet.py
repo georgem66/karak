@@ -27,3 +27,16 @@ def test_evidence() -> None:
         assert fleet.evidence({key: "R1"}, {key: bad}, 100, 10) == {key}
     assert fleet.evidence({("host", "a"): "R1"}, {("host", "b"): proof}, 100, 10) == {
         ("host", "a"), ("host", "b")}
+
+
+def test_report() -> None:
+    scope = {k: ["node-1"] for k in fleet.DOMAINS}
+    revisions = {k: "R1" for k in fleet.inventory(scope, {})}
+    proofs = {k: fleet.Proof("R1", 1, True, 0, True, True, True, True) for k in revisions}
+    assert fleet.report(scope, {}, revisions, proofs, 2, 10)["decision"] == "REVIEW"
+    del proofs["agent", "node-1"]
+    result = fleet.report(scope, {}, revisions, proofs, 2, 10)
+    assert result["decision"] == "HOLD" and result["missing"] == [("agent", "node-1")]
+    del revisions["agent", "node-1"]
+    with pytest.raises(ValueError):
+        fleet.report(scope, {}, revisions, proofs, 2, 10)
