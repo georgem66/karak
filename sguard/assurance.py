@@ -20,3 +20,13 @@ def release(revision: str, build: str, items: tuple[Finding, ...], now: int, ttl
                 and x.revision == revision and x.build == build and x.state == "CLEAR"
                 for x in items)
     return "REVIEW" if clean else "HOLD"
+
+
+def triage(applicability: str, active_exploitation: bool, fresh: bool) -> tuple[str, str]:
+    if fresh is not True or type(active_exploitation) is not bool:
+        return "HOLD", "CHECK"
+    if applicability == "NOT_AFFECTED":
+        return "REVIEW", "RECORD"
+    if applicability == "MATCH":
+        return "HOLD", "URGENT" if active_exploitation else "REMEDIATE"
+    return "HOLD", "CHECK"
