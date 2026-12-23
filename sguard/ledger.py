@@ -27,3 +27,22 @@ def open_db(path: Path | str = ":memory:") -> DB:
     db.execute("PRAGMA foreign_keys=ON")
     db.executescript(SCHEMA)
     return db
+
+
+TARGETS = {
+    "reports": ("app-owner", "zone-web"),
+    "uplink": ("net-owner", "zone-net"),
+    "desk": ("it-owner", "zone-office"),
+    "unknown": ("duty", "zone-watch"),
+}
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS alerts(
+ seq INTEGER REFERENCES facts(seq), dest TEXT NOT NULL,
+ attempts INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL,
+ state TEXT NOT NULL DEFAULT 'PENDING', PRIMARY KEY(seq,dest)
+);
+"""
+
+
+def routes(point: str) -> tuple[str, ...]:
+    return ("soc", *TARGETS[point])
