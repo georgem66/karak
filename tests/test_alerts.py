@@ -23,3 +23,27 @@ def test_deliver(tmp_path: Path) -> None:
         assert sent["soc"] == {"id": "lab:1:soc", "ticket": key, "point": "reports",
                                "tag": "export", "code": "NOTICE", "at": 5}
         assert alerts.notified(db, key)
+
+
+def test_retry() -> None:
+    failures = []
+    ids = []
+    def send(dest: str, msg: dict) -> str:
+        if dest != "soc":
+            return msg["id"]
+        ids.append(msg["id"])
+        if len(ids) == 1:
+            return "wrong"
+        raise OSError("offline")
+    with closing(log.open_db()) as db:
+        key = log.notice(db, "desk", "signal", "c" * 32, 0)
+        for t in (0, 0, 0, 1, 6, 26):
+            assert alerts.deliver(db, t, send, failures.append)
+        assert not alerts.deliver(db, 200, send, failures.append)
+        assert ids == ["lab:1:soc"] * 4
+        assert failures == ["ALERT_DEAD:soc"]
+        assert not alerts.notified(db, key)
+        assert log.case(db, key)["phase"] == "NOTICE"
+        with db:
+            log.record(db, key, 201, "invalid", "PRIVATE", True)
+        assert alerts.deliver(db, 201, pytest.fail, failures.append)
