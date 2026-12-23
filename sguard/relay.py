@@ -6,3 +6,31 @@ def envelope(peer: str, dest: str, data: dict) -> str:
     if peer != "lab":
         raise ValueError("untrusted sender")
     return boundary.clean(dest, data)["id"]
+
+
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+
+def unique(pairs: list) -> dict:
+    if len(pairs) != len(dict(pairs)):
+        raise ValueError("duplicate field")
+    return dict(pairs)
+
+
+def accept(path: Path, peer: str, dest: str, raw: bytes, header: str) -> str:
+    if not 0 < len(raw) <= 2048:
+        raise ValueError("size")
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    key = envelope(peer, dest, data)
+    if header != key:
+        raise ValueError("delivery id")
+    item = json.dumps(data, sort_keys=True)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY, body TEXT NOT NULL)")
+        db.execute("INSERT OR IGNORE INTO inbox VALUES(?,?)", (key, item))
+        if db.execute("SELECT body FROM inbox WHERE id=?", (key,)).fetchone()[0] != item:
+            raise ValueError("conflict")
+    return key
