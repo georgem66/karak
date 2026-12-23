@@ -48,3 +48,12 @@ def test_notice(tmp_path: Path) -> None:
         assert db.execute("SELECT count(*) FROM alerts").fetchone()[0] == 6
         with pytest.raises(ValueError):
             log.notice(db, "desk", "signal", "free text", 11)
+
+
+def test_feed() -> None:
+    with closing(log.open_db()) as db:
+        key = log.notice(db, "uplink", "signal", "f" * 32, 10)
+        with db:
+            log.record(db, key, 11, "triage", "LINKED")
+        assert log.feed(db, key, 1) == [(2, 11, "triage", "LINKED")]
+        assert log.feed(db, key, 2) == []
