@@ -47,3 +47,14 @@ def evidence(expected: dict, proofs: dict, now: int, ttl: int) -> set:
                                                p.rollback, p.independent))):
             gaps.add(key)
     return gaps
+
+
+def report(scope: dict, exclusions: dict, revisions: dict, proofs: dict,
+           now: int, ttl: int) -> dict:
+    assets = inventory(scope, exclusions)
+    if assets != set(revisions):
+        raise ValueError("inventory mismatch")
+    missing = evidence(revisions, proofs, now, ttl)
+    return {"decision": "HOLD" if missing else "REVIEW", "required": len(assets),
+            "proven": len(assets - missing), "missing": sorted(missing),
+            "exclusions": sorted(exclusions)}
