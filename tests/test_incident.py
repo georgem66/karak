@@ -50,3 +50,12 @@ def test_offline() -> None:
         assert ledger.case(db, 1)["phase"] == "OPERATOR"
         assert db.execute("SELECT count(*) FROM alerts WHERE state='PENDING'").fetchone()[0] >= 3
         assert "private-model-error" not in "".join(db.iterdump())
+
+
+def test_demonstrate() -> None:
+    assert incident.demonstrate() == {
+        "first_signal": ["ALLOW", "HOLD", "HOLD", "ALLOW"],
+        "model_timeout": ["HOLD", "HOLD", "ALLOW"],
+        "allowed_summaries": 3,
+        "alarms": ["ADVISORY_FAILED"],
+    }
