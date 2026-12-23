@@ -47,3 +47,33 @@ def manual(repo: str, commit: str, license_id: str,
                     raise ValueError("oversize")
                 body.extend(chunk)
     return card(repo, commit, bytes(body), license_id)
+
+
+from collections import Counter, defaultdict
+
+REQUESTS = {
+    "leader": ("DELIVERY", "ASSIGNMENTS"),
+    "triage": ("OWNER", "SCOPE"), "control": ("DENY_PROOF", "ROUTE"),
+    "repair": ("BASELINE", "APPROVAL"), "integrity": ("VERSION", "LOCATION"),
+    "prevention": ("NEGATIVE", "POSITIVE"), "stability": ("LATENCY", "ERRORS"),
+    "watch": ("REPEAT", "COVERAGE"),
+}
+Example = tuple[str, Card, str, str, str]
+
+
+def fit(rows: list[Example], approved: frozenset[Card]) -> dict[tuple, str]:
+    counts = defaultdict(Counter)
+    seen = set()
+    for case_id, source, role, tag, label in rows:
+        if (not case_id or (case_id, role) in seen or source not in approved
+                or tag not in {"signal", "denial", "gap", "export"}
+                or label not in REQUESTS.get(role, ())):
+            raise ValueError("unreviewed lesson")
+        seen.add((case_id, role))
+        counts[role, tag][label] += 1
+    model = {}
+    for key, bucket in counts.items():
+        best = bucket.most_common(2)
+        if len(best) == 1 or best[0][1] > best[1][1]:
+            model[key] = best[0][0]
+    return model
