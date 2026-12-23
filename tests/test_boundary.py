@@ -11,3 +11,14 @@ def test_clean() -> None:
                 dict(safe, code=["MARKER"]), dict(safe, at=False), dict(safe, id="MARKER")):
         with pytest.raises(ValueError):
             boundary.clean("soc", bad)
+
+
+def test_egress() -> None:
+    sent = []
+    for actor in ("leader", "triage", "repair", "integrity", "reader", None):
+        for channel in ("export", "model", "upload", "storage", "tool", "clipboard", "log"):
+            assert not boundary.egress(actor, channel, sent.append)
+    assert not boundary.egress("leader", "status", sent.append)
+    assert not sent
+    assert boundary.egress("service", "status", sent.append)
+    assert sent == [b"ok"]
