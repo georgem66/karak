@@ -35,3 +35,24 @@ def test_differences() -> None:
     assert ports.differences({}, {}, pair) == {"a": "UNAPPROVED"}
     assert ports.differences({}, pair, {}) == {"a": "UNAPPROVED"}
     assert ports.differences(pair, None, pair) == {"*": "FEED_GAP"}
+
+
+def test_publish() -> None:
+    with closing(ledger.open_db()) as db:
+        item = endpoint()
+        effects, alarms = [], []
+        def request(approval, actual, fresh, event):
+            return ports.publish(db, approval, actual, fresh, event, 4,
+                                 effects.append, alarms.append)
+        assert request(item, item, True, "1" * 32) == "APPROVED_PATH"
+        assert not db.wake.is_set()
+        drift = replace(item, audience="public")
+        assert request(item, drift, True, "2" * 32) == "HOLD"
+        assert db.wake.is_set() and ledger.case(db, 1)["point"] == "uplink"
+        db.wake.clear()
+        assert request(item, drift, True, "2" * 32) == "HOLD"
+        assert not db.wake.is_set()
+        assert request(item, item, False, "3" * 32) == "HOLD"
+        assert request(None, item, True, "4" * 32) == "HOLD"
+        assert effects == [item] and not alarms
+        assert ledger.case(db, 2)["tag"] == "gap"
