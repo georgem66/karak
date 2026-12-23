@@ -10,3 +10,28 @@ def test_unusual() -> None:
     assert watch.unusual("read", "print", known)
     assert watch.unusual("START", "new_operation", known)
     assert watch.unusual("START", "read", frozenset())
+
+
+def test_intercept(tmp_path) -> None:
+    path = tmp_path / "watch.sqlite"
+    key = ("site1", "user7")
+    profile = frozenset({("START", "read"), ("read", "read"), ("START", "print")})
+    effects, alarms = [], []
+    with closing(ledger.open_db(path)) as db:
+        assert watch.intercept(db, key, "read", True, profile, "1" * 32, 1,
+                               effects.append, alarms.append) == "ALLOW"
+        assert not db.wake.is_set()
+        assert watch.intercept(db, key, "print", True, profile, "2" * 32, 2,
+                               effects.append, alarms.append) == "HOLD"
+        assert db.wake.is_set() and ledger.case(db, 1)["tag"] == "signal"
+        db.wake.clear()
+        assert watch.intercept(db, key, "print", True, profile, "2" * 32, 2,
+                               effects.append, alarms.append) == "HOLD"
+        assert not db.wake.is_set()
+        assert db.execute("SELECT count(*) FROM alerts").fetchone()[0] == 3
+    with closing(ledger.open_db(path)) as db:
+        assert watch.intercept(db, key, "read", True, profile, "3" * 32, 3,
+                               effects.append, alarms.append) == "HOLD"
+        assert watch.intercept(db, ("site1", "user8"), "print", True, profile,
+                               "4" * 32, 4, effects.append, alarms.append) == "ALLOW"
+        assert effects == ["read", "print"] and not alarms
