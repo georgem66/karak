@@ -26,3 +26,21 @@ def eligible(item: Lesson, now: int) -> bool:
             and all(type(v) is int for v in (item.issued, item.expires, now))
             and 0 <= item.issued <= now < item.expires
             and DRILLS.get((item.scope, item.check)) == item.result)
+
+
+@dataclass(frozen=True)
+class Observation:
+    digest: str
+    outcome: str
+    effects: int
+    normal: bool
+    witness: str
+
+
+def trial(item: Lesson, proof: Observation, now: int) -> str:
+    valid = (eligible(item, now) and proof.digest == item.digest
+             and proof.outcome == item.result and type(proof.effects) is int
+             and proof.effects == 0 and proof.normal is True
+             and type(proof.witness) is str and bool(proof.witness.strip())
+             and proof.witness not in (item.author, item.review))
+    return "CANDIDATE" if valid else "HOLD"
