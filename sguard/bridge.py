@@ -21,3 +21,55 @@ def brief(db: log.DB, ticket: int, role: str, model: dict) -> dict:
                 revision=row["rev"], seal=row["sealed"], role=role,
                 choices=list(REQUESTS[role]),
                 suggestion=hint if hint in REQUESTS[role] else "ABSTAIN")
+
+
+from sguard import alerts
+
+
+def answer(db: log.DB, ticket: int, code: str) -> str:
+    row = log.case(db, ticket)
+    if code == "DELIVERY":
+        present = all(alerts.notified(db, ticket, c) for c in ("NOTICE", "OPEN"))
+    elif code in {"OWNER", "SCOPE", "ROUTE"}:
+        present = row["point"] in log.TARGETS and row["point"] != "unknown"
+    elif code in {"VERSION", "LOCATION"}:
+        present = row["sealed"] is not None and row["rev"] is not None
+    else:
+        links = {"ASSIGNMENTS": "OPEN", "DENY_PROOF": "DENY_ACTIVE", "ERRORS": "HEALTH_FAIL"}
+        present = code in links and bool(db.execute(
+            "SELECT 1 FROM facts WHERE ticket=? AND code=?", (ticket, links[code])).fetchone())
+    return code + ("_PRESENT" if present else "_UNCONFIRMED")
+
+
+def offer(db: log.DB, ticket: int, role: str, code: str, now: int) -> None:
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if type(code) is not str or code not in brief(db, ticket, role, {})["choices"]:
+            raise PermissionError("invalid request")
+        value = "ASK_" + code
+        if not db.execute("SELECT 1 FROM facts WHERE ticket=? AND actor=? AND code=?",
+                          (ticket, role, value)).fetchone():
+            log.record(db, ticket, now, role, value)
+            log.record(db, ticket, now, "collector:" + role, answer(db, ticket, code))
+
+
+def requests(db: log.DB, ticket: int, role: str) -> list[str]:
+    brief(db, ticket, role, {})
+    rows = db.execute("SELECT actor,code FROM facts WHERE ticket=? AND code GLOB 'ASK_*' "
+                      "ORDER BY seq", (ticket,))
+    return [code for actor, code in rows
+            if code[4:] in REQUESTS.get(actor, ()) and (role not in ROLES or actor not in ROLES)]
+
+
+def answers(db: log.DB, ticket: int, role: str) -> list[str]:
+    brief(db, ticket, role, {})
+    rows = db.execute("SELECT actor,code FROM facts WHERE ticket=? AND actor GLOB 'collector:*' "
+                      "ORDER BY seq", (ticket,))
+    visible = []
+    for actor, code in rows:
+        origin = actor.split(":", 1)[1]
+        allowed = {q + suffix for q in REQUESTS.get(origin, ())
+                   for suffix in ("_PRESENT", "_UNCONFIRMED")}
+        if code in allowed and (role not in ROLES or origin not in ROLES or origin == role):
+            visible.append(code)
+    return visible
