@@ -95,3 +95,32 @@ def test_repair() -> None:
         with pytest.raises(ValueError, match="newer event"):
             crew.repair(db, ticket, 13, crew.Grant(ticket, 2, 20))
         assert crew.setting(db) == (1, 2)
+
+
+def acknowledge(db: log.DB, now: int = 14) -> None:
+    def inbox(dest: str, msg: dict) -> str:
+        return msg["id"]
+    while alerts.deliver(db, now, inbox, pytest.fail):
+        pass
+
+
+def test_seal() -> None:
+    with closing(log.open_db()) as db:
+        ticket = held(db, False)
+        with pytest.raises(ValueError):
+            crew.seal(db, ticket, 13)
+        crew.repair(db, ticket, 13, None)
+        with pytest.raises(ValueError):
+            crew.seal(db, ticket, 14)
+        acknowledge(db)
+        with db:
+            log.record(db, ticket, 14, "triage", "ASSIGNED")
+        with pytest.raises(ValueError):
+            crew.seal(db, ticket, 15)
+        with db:
+            log.record(db, ticket, 15, "triage", "RETURNED")
+        assert crew.seal(db, ticket, 15) == "VERIFY"
+        assert log.case(db, ticket)["sealed"] == 15
+        assert [row[-1] for row in log.feed(db, ticket)] == [
+            "NOTICE", "OPEN", "EXPORT_RULE", "DENY_ACTIVE", "NO_CHANGE",
+            "ASSIGNED", "RETURNED", "SEALED"]
