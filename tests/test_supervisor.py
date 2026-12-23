@@ -2,7 +2,9 @@ import asyncio
 import threading
 from contextlib import closing
 
-from sguard import ledger, team
+from dataclasses import replace
+
+from sguard import incident, ledger, mandate, team
 
 
 async def wait_until(condition):
@@ -50,5 +52,63 @@ def test_second_case_during_slow_advice():
                 stop.set()
                 db.wake.set()
                 await asyncio.wait_for(listener, 1)
+
+    asyncio.run(exercise())
+
+
+def test_timeout_rejects_the_late_reply():
+    async def exercise():
+        with closing(ledger.open_db()) as db:
+            ready, stop, settled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+            release, returned = threading.Event(), threading.Event()
+            alarms, calls, effects = [], [], []
+
+            def slow(frame):
+                calls.append(frame["role"])
+                release.wait(2)
+                returned.set()
+                return team.select(frame)
+
+            op = mandate.Operation("a", "job", "agent", "read", "summary", "desk", "review", 10)
+            grant = mandate.Permit(op, 20)
+
+            def request(action, permit, key):
+                return incident.request(db, action, permit, 10, key * 32,
+                                        effects.append, alarms.append)
+
+            task = asyncio.create_task(team.listen(
+                db, ready, stop, lambda: 10, lambda: True, lambda: 200, alarms.append, slow,
+                settled=settled, timeout=0.05))
+            try:
+                await asyncio.wait_for(ready.wait(), 1)
+                assert request(replace(op, destination="other"), grant, "1") == "HOLD"
+                await wait_until(lambda: bool(calls))
+                assert request(op, grant, "2") == "HOLD"
+                other = replace(op, job="other")
+                assert request(other, mandate.Permit(other, 20), "3") == "ALLOW"
+                await asyncio.wait_for(settled.wait(), 1)
+                assert not returned.is_set()
+                assert calls == ["leader"]
+                assert alarms == ["ADVISORY_FAILED"]
+                assert effects == ["summary"]
+                for ticket in (1, 2):
+                    assert ledger.case(db, ticket)["phase"] == "OPERATOR"
+                before = ledger.feed(db, 1)
+                assert [r[3] for r in before].count("ASSIGNED") == 1
+                assert not any(r[3].startswith(("ASK_", "RETURNED")) for r in before)
+                release.set()
+                await wait_until(returned.is_set)
+                settled.clear()
+                assert request(op, grant, "4") == "HOLD"
+                await asyncio.wait_for(settled.wait(), 1)
+                assert ledger.case(db, 3)["phase"] == "OPERATOR"
+                assert ledger.feed(db, 1) == before
+                assert calls == ["leader"] and alarms == ["ADVISORY_FAILED"]
+                assert effects == ["summary"]
+            finally:
+                release.set()
+                stop.set()
+                db.wake.set()
+                await asyncio.wait_for(task, 1)
 
     asyncio.run(exercise())
