@@ -148,3 +148,39 @@ def test_takeover_invalidates_a_pending_reply():
                 await asyncio.wait_for(task, 1)
 
     asyncio.run(exercise())
+
+
+def test_revision_change_invalidates_a_pending_reply():
+    async def exercise():
+        with closing(ledger.open_db()) as db:
+            ready, stop, settled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+            started, release = threading.Event(), threading.Event()
+            alarms = []
+
+            def worker(frame):
+                started.set()
+                release.wait(1)
+                return team.select(frame)
+
+            task = asyncio.create_task(team.listen(
+                db, ready, stop, lambda: 10, lambda: True, lambda: 200,
+                alarms.append, worker, settled=settled))
+            try:
+                await asyncio.wait_for(ready.wait(), 1)
+                ticket = ledger.notice(db, "desk", "signal", "f" * 32, 10)
+                await wait_until(started.is_set)
+                with db:
+                    db.execute("UPDATE cases SET rev=2 WHERE id=?", (ticket,))
+                release.set()
+                await asyncio.wait_for(settled.wait(), 1)
+                codes = [r[3] for r in ledger.feed(db, ticket)]
+                assert "ASK_DELIVERY" not in codes, "A new revision accepted an old reply."
+                assert "VETO" in codes and "RETURNED" not in codes
+                assert alarms == ["ADVISORY_STALE"]
+            finally:
+                release.set()
+                stop.set()
+                db.wake.set()
+                await asyncio.wait_for(task, 1)
+
+    asyncio.run(exercise())
