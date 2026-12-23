@@ -109,3 +109,11 @@ def patrol(db: log.DB, ticket: int, now: int, fresh: bool) -> str:
         if fresh is True and intact and not late:
             return phase
         return crew.move(db, ticket, phase, "OPERATOR", "watch", "REOPEN", now, page=True)
+
+
+def assignments(db: log.DB, ticket: int) -> tuple[str, ...]:
+    if log.case(db, ticket)["phase"] != "VERIFY":
+        return ()
+    done = {r[0] for r in db.execute(
+        "SELECT actor FROM facts WHERE ticket=? AND code='PASS'", (ticket,))}
+    return tuple(role for role in ROLES if role not in done)
