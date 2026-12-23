@@ -96,3 +96,20 @@ def send_local(port: int, ctx: ssl.SSLContext, dest: str, data: dict) -> str:
     url = f"https://127.0.0.1:{port}/inbox"
     with httpx.Client(verify=ctx, trust_env=False) as client:
         return alerts.sender({dest: (url, client)})(dest, data)
+
+
+from collections.abc import Callable
+
+
+def fanout(db: log.DB, ports: dict[str, int], ctx: ssl.SSLContext,
+           now: int, alarm: Callable) -> int:
+    def send(dest: str, data: dict) -> str:
+        if dest not in ports:
+            raise ValueError("unbound recipient")
+        return send_local(ports[dest], ctx, dest, data)
+    count = 0
+    for _ in range(len(ports)):
+        if not alerts.deliver(db, now, send, alarm):
+            break
+        count += 1
+    return count
