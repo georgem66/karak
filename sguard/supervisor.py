@@ -6,18 +6,23 @@ from collections.abc import Callable
 class Supervisor:
     """Run 1 trusted lab callback outside the guard loop."""
 
-    def __init__(self, local: Callable):
+    def __init__(self, local: Callable, timeout: float):
+        if type(timeout) not in (int, float) or not 0 < timeout <= 1:
+            raise ValueError("invalid lab timeout")
         self.local = local
-        self.pending = None
+        self.timeout = timeout
+        self.pending: asyncio.TimerHandle | None = None
+        self.failed = False
 
     def submit(self, frame: dict, deliver: Callable) -> None:
         loop = asyncio.get_running_loop()
-        self.pending = deliver
+        deadline = loop.time() + self.timeout
 
         def finish(choice):
-            if self.pending is deliver:
+            if self.pending is timer:
+                timer.cancel()
                 self.pending = None
-                deliver(choice)
+                deliver(choice if loop.time() < deadline else None)
 
         def run():
             try:
@@ -29,10 +34,14 @@ class Supervisor:
             except RuntimeError:
                 return
 
+        timer = loop.call_at(deadline, finish, None)
+        self.pending = timer
         try:
             threading.Thread(target=run, daemon=True, name="guard-advice").start()
         except RuntimeError:
             finish(None)
 
     def close(self) -> None:
-        self.pending = None
+        if self.pending is not None:
+            self.pending.cancel()
+            self.pending = None

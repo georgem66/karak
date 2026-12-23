@@ -68,14 +68,15 @@ from sguard.supervisor import Supervisor
 
 async def listen(db: log.DB, ready: asyncio.Event, stop: asyncio.Event,
                  clock: Callable, fresh: Callable, probe: Callable, alarm: Callable,
-                 local: Callable, *, settled: asyncio.Event | None = None) -> None:
-    worker = Supervisor(local)
+                 local: Callable, *, settled: asyncio.Event | None = None,
+                 timeout: float = 1.0) -> None:
+    worker = Supervisor(local, timeout)
 
     def bind(ticket: int, now: int) -> Callable:
         def send(role: str) -> None:
             if worker.pending is not None:
                 raise runtime.Deferred
-            if not response.complete(db, ticket):
+            if worker.failed or not response.complete(db, ticket):
                 phase = log.case(db, ticket)["phase"]
                 with db:
                     response.move(db, ticket, phase, "OPERATOR", "watch", "VETO", now, page=True)
@@ -89,6 +90,7 @@ async def listen(db: log.DB, ready: asyncio.Event, stop: asyncio.Event,
                 try:
                     _record(db, ticket, role, choice, clock())
                 except (LookupError, PermissionError, ValueError, sqlite3.Error):
+                    worker.failed = True
                     alarm("ADVISORY_FAILED")
                 finally:
                     db.wake.set()
