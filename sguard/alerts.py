@@ -34,3 +34,30 @@ def deliver(db: log.DB, now: int, send: Callable, alarm: Callable) -> bool:
     if dead:
         alarm(f"ALERT_DEAD:{dest}")
     return True
+
+
+import httpx
+
+
+def sender(routes: dict[str, tuple[str, httpx.Client]]) -> Callable:
+    fixed = dict(routes)
+    for url, _ in fixed.values():
+        parsed = httpx.URL(url)
+        if (parsed.scheme != "https" or parsed.host != "127.0.0.1" or parsed.userinfo
+                or parsed.query or parsed.fragment or parsed.path != "/inbox"):
+            raise ValueError("route")
+
+    def send(dest: str, data: dict) -> str:
+        if dest not in fixed:
+            raise ValueError("unbound")
+        data = boundary.clean(dest, data)
+        url, client = fixed[dest]
+        try:
+            response = client.post(url, json=data, timeout=2.0, follow_redirects=False,
+                                   headers={"Idempotency-Key": data["id"]})
+            response.raise_for_status()
+            reply = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise OSError("delivery") from exc
+        return reply["receipt"] if type(reply) is dict and set(reply) == {"receipt"} else ""
+    return send
