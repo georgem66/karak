@@ -37,3 +37,19 @@ def test_dispatch() -> None:
         result = team.step(db, 2, {}, True, lambda: 200, alarms.append, {}, local)
         assert result == {1: "OPERATOR", 2: "OPERATOR"}
         assert calls.count("leader") == 2 and not alarms
+
+
+def test_leader_request() -> None:
+    from contextlib import closing
+    from sguard import ledger
+    normal = m.Operation("a", "case9", "leader", "read", "summary", "desk", "review", 10)
+    with closing(ledger.open_db()) as db:
+        effects, alarms = [], []
+        assert m.leader_request(db, normal, m.Permit(normal, 8), 7, set(), effects.append, alarms.append)
+        for verb in ("erase_backup", "disable", "grant", "delegate", "release", "close", "write"):
+            bad = replace(normal, verb=verb)
+            assert not m.leader_request(db, bad, m.Permit(bad, 30), 7, set(), effects.append, alarms.append)
+        other = replace(normal, principal="child")
+        assert not m.leader_request(db, other, m.Permit(other, 8), 7, set(), effects.append, alarms.append)
+        assert effects == ["summary"] and not alarms
+        assert db.execute("SELECT count(*) FROM cases").fetchone()[0] == 8
