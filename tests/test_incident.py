@@ -38,3 +38,15 @@ def test_first_signal() -> None:
         assert ledger.case(db, 1)["tag"] == "signal"
         assert ledger.case(db, 1)["phase"] == "OPERATOR"
         assert ledger.case(db, 2)["phase"] == "OPERATOR"
+
+
+def test_offline() -> None:
+    with closing(ledger.open_db()) as db:
+        output, alerts = [], []
+        result = incident.offline(db, output.append, alerts.append)
+        assert result == ("HOLD", "HOLD", "ALLOW")
+        assert output == ["summary"]
+        assert alerts == ["ADVISORY_FAILED"]
+        assert ledger.case(db, 1)["phase"] == "OPERATOR"
+        assert db.execute("SELECT count(*) FROM alerts WHERE state='PENDING'").fetchone()[0] >= 3
+        assert "private-model-error" not in "".join(db.iterdump())
