@@ -111,3 +111,25 @@ def test_listen() -> None:
                 db.wake.set()
                 await asyncio.wait_for(listener, 1)
     asyncio.run(exercise())
+
+
+def test_resume_pending(tmp_path: Path) -> None:
+    path = tmp_path / "restart.sqlite"
+    owner = []
+    with closing(log.open_db(path)) as db:
+        log.notice(db, "uplink", "signal", "8" * 32, 1)
+    with closing(log.open_db(path)) as db, closing(log.open_db(path)) as other:
+        def local(frame: dict) -> str:
+            owner.append(frame["role"])
+            return team.select(frame)
+        assert not db.wake.is_set()
+        assert team.resume_pending(db, 2, local, pytest.fail) == {1: "OPERATOR"}
+        assert owner == ["leader", "triage", "watch"]
+        assert team.resume_pending(db, 3, local, pytest.fail) == {}
+        leader.claim(other, "standby", 32)
+        log.notice(db, "desk", "gap", "9" * 32, 33)
+        alarms = []
+        assert team.resume_pending(db, 33, local, alarms.append) == {2: "UNKNOWN"}
+        assert alarms == ["STEP_FAILED"]
+        assert team.resume_pending(other, 33, local, pytest.fail) == {2: "OPERATOR"}
+        assert owner.count("leader") == 2
