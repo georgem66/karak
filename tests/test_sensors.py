@@ -18,3 +18,14 @@ def test_observe() -> None:
         assert "PRIVATE" not in "".join(db.iterdump())
         with pytest.raises(ValueError):
             sensors.observe(db, "unbound", {}, "3" * 32, 10)
+
+
+def test_gaps() -> None:
+    required = {"desk": "observe", "reports": "block", "uplink": "block"}
+    beats = {"desk": 69, "reports": 100, "extra": 99}
+    assert sensors.gaps(required, beats, {}, 100) == {
+        "desk": "stale", "reports": "unproven", "uplink": "missing", "extra": "unknown"}
+    assert sensors.gaps({"reports": "block"}, {"reports": 70}, {"reports": 99}, 100) == {}
+    assert sensors.gaps({"reports": "block"}, {"reports": 101}, {}, 100) == {"reports": "stale"}
+    with pytest.raises(ValueError):
+        sensors.gaps({}, {}, {}, 100)
