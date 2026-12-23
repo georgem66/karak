@@ -54,3 +54,33 @@ def follow(db: log.DB, ticket: int, now: int, fresh: bool, probe: Callable,
         if phase != "VERIFY":
             break
     return phase
+
+
+import sqlite3
+from sguard import leader
+
+
+def tick(db: log.DB, now: int, grants: dict, fresh: bool,
+         probe: Callable, alarm: Callable, assign: Callable | None = None) -> dict[int, str]:
+    active = db.execute("SELECT id,opened FROM cases WHERE phase IN "
+                        "('NOTICE','OPEN','SCOPED','HELD','APPLIED','VERIFY','WATCH') ORDER BY id").fetchall()
+    states = {}
+    for ticket, opened in active:
+        try:
+            term = leader.current(db, now)
+            if log.case(db, ticket)["phase"] == "NOTICE":
+                if not leader.declare(db, term, ticket, now):
+                    raise ValueError("invalid intake")
+            state = log.case(db, ticket)["phase"]
+            if state in {"OPEN", "SCOPED", "HELD", "APPLIED"} and now - opened > 120:
+                with db:
+                    states[ticket] = crew.move(db, ticket, state, "OPERATOR", "watch", "LATE", now, page=True)
+                alarm("RESPONSE_LATE")
+                continue
+            dispatch = assign(ticket, now) if assign and state != "WATCH" else None
+            respond(db, ticket, now, grants.get(ticket), dispatch)
+            states[ticket] = follow(db, ticket, now, fresh, probe, dispatch)
+        except (ValueError, LookupError, PermissionError, sqlite3.Error):
+            alarm("STEP_FAILED")
+            states[ticket] = "UNKNOWN"
+    return states
