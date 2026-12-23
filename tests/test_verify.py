@@ -47,3 +47,13 @@ def test_prevention(monkeypatch: pytest.MonkeyPatch) -> None:
         assert db.execute("SELECT count(*) FROM cases").fetchone()[0] == 1
         monkeypatch.setattr(edge, "permit", lambda req: True)
         assert not audit.prevention(db, ticket, 3, 21)
+
+
+def test_sample() -> None:
+    with closing(log.open_db()) as db:
+        ticket = sealed(db)
+        audit.sample(db, ticket, 3, 15, lambda: 200)
+        with pytest.raises(ValueError):
+            audit.sample(db, ticket, 3, 15, lambda: 200)
+        audit.sample(db, ticket, 3, 25, lambda: 503)
+        assert [r[-1] for r in log.feed(db, ticket)][-2:] == ["HEALTH_OK", "HEALTH_FAIL"]
