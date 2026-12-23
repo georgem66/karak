@@ -37,3 +37,13 @@ def test_integrity() -> None:
         with db:
             db.execute("UPDATE config SET rev=4 WHERE feature='export'")
         assert not audit.integrity(db, ticket, 3, 17)
+
+
+def test_prevention(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sguard import edge
+    with closing(log.open_db()) as db:
+        ticket = sealed(db)
+        assert audit.prevention(db, ticket, 3, 20)
+        assert db.execute("SELECT count(*) FROM cases").fetchone()[0] == 1
+        monkeypatch.setattr(edge, "permit", lambda req: True)
+        assert not audit.prevention(db, ticket, 3, 21)
