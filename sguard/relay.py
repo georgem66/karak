@@ -48,3 +48,41 @@ def contexts(folder: Path) -> tuple[ssl.SSLContext, ssl.SSLContext]:
         ctx.load_verify_locations(cafile=str(folder / "ca.pem"))
         ctx.load_cert_chain(folder / f"{name}.pem", folder / f"{name}.key")
     return site, client
+
+
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+def listener(ctx: ssl.SSLContext, dest: str, path: Path) -> HTTPServer:
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 2
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            return None
+
+        def do_POST(self) -> None:
+            try:
+                names = self.connection.getpeercert().get("subjectAltName", ())
+                lengths = self.headers.get_all("Content-Length", [])
+                if (names != (("DNS", "lab.invalid"),) or self.path != "/inbox"
+                        or "Transfer-Encoding" in self.headers or len(lengths) != 1
+                        or len(self.headers.get_all("Idempotency-Key", [])) != 1
+                        or self.headers.get_content_type() != "application/json"):
+                    raise ValueError("request")
+                n = int(lengths[0])
+                if not 0 < n <= 2048:
+                    raise ValueError("length")
+                raw = self.rfile.read(n)
+                if len(raw) != n:
+                    raise ValueError("short body")
+                key = accept(path, "lab", dest, raw, self.headers["Idempotency-Key"])
+            except (ValueError, OSError, sqlite3.Error, RecursionError):
+                self.send_error(400, "Rejected")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"receipt": key}).encode())
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    return server
