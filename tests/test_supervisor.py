@@ -1,10 +1,9 @@
 import asyncio
 import threading
 from contextlib import closing
-
 from dataclasses import replace
 
-from sguard import incident, ledger, mandate, team
+from sguard import incident, leader, ledger, mandate, team
 
 
 async def wait_until(condition):
@@ -105,6 +104,43 @@ def test_timeout_rejects_the_late_reply():
                 assert ledger.feed(db, 1) == before
                 assert calls == ["leader"] and alarms == ["ADVISORY_FAILED"]
                 assert effects == ["summary"]
+            finally:
+                release.set()
+                stop.set()
+                db.wake.set()
+                await asyncio.wait_for(task, 1)
+
+    asyncio.run(exercise())
+
+
+def test_takeover_invalidates_a_pending_reply():
+    async def exercise():
+        with closing(ledger.open_db()) as db:
+            ready, stop, settled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+            started, release = threading.Event(), threading.Event()
+            now, alarms = 10, []
+
+            def worker(frame):
+                started.set()
+                release.wait(1)
+                return team.select(frame)
+
+            task = asyncio.create_task(team.listen(
+                db, ready, stop, lambda: now, lambda: True, lambda: 200,
+                alarms.append, worker, settled=settled))
+            try:
+                await asyncio.wait_for(ready.wait(), 1)
+                ticket = ledger.notice(db, "desk", "signal", "e" * 32, now)
+                await wait_until(started.is_set)
+                now = 40
+                leader.claim(db, "standby", now)
+                release.set()
+                await asyncio.wait_for(settled.wait(), 1)
+                assert ledger.case(db, ticket)["phase"] == "OPERATOR"
+                codes = [row[3] for row in ledger.feed(db, ticket)]
+                assert "RETURNED" not in codes, "The previous leader kept its authority."
+                assert not any(code.startswith("ASK_") for code in codes)
+                assert "VETO" in codes and alarms == ["ADVISORY_STALE"]
             finally:
                 release.set()
                 stop.set()
