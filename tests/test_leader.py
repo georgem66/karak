@@ -88,3 +88,29 @@ def test_ready() -> None:
                     replace(proof, ticket=9), replace(proof, at=77)):
             assert not leader.ready(db, ticket, 76, bad)
         assert not leader.ready(db, ticket, 87, proof)
+
+
+def test_close() -> None:
+    from test_response import acknowledge
+    from sguard import edge
+    with closing(log.open_db()) as db:
+        ticket = reviewed(db)
+        proof = leader.Release(ticket, 3, 76, "service-owner", "NO_LOSS")
+        term = leader.claim(db, "standby", 76)
+        with pytest.raises(PermissionError):
+            leader.close(db, leader.Term("primary", 1), ticket, 76, proof, True)
+        assert not leader.close(db, term, ticket, 76, proof, True)
+        acknowledge(db, 76)
+        assert not leader.close(db, term, ticket, 76, proof, False)
+        assert leader.close(db, term, ticket, 76, proof, True)
+        assert not leader.close(db, term, ticket, 77, proof, True)
+        assert log.case(db, ticket)["phase"] == "CLOSED"
+        assert sum(f[3] == "CLOSED" for f in log.feed(db, ticket)) == 1
+        assert not edge.permit(edge.Call("reader", "POST", "/export"))
+    with closing(log.open_db()) as db:
+        ticket = reviewed(db)
+        acknowledge(db, 76)
+        term = leader.claim(db, "standby", 76)
+        proof = leader.Release(ticket, 3, 76, "service-owner", "NO_LOSS")
+        log.notice(db, "reports", "export", "d" * 32, 76)
+        assert not leader.close(db, term, ticket, 76, proof, True)
