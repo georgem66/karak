@@ -26,3 +26,18 @@ def test_manual() -> None:
         with pytest.raises(ValueError):
             lab.manual("osquery/osquery", "main", "Apache-2.0", transport)
     assert requests == [("GET", f"https://api.github.com/repos/osquery/osquery/readme?ref={ref}")]
+
+
+def test_fit() -> None:
+    card = lab.card("OISF/suricata", "a" * 40, b"drill", "GPL-2.0-only")
+    one = ("case-a", card, "triage", "signal", "OWNER")
+    two = ("case-b", card, "triage", "signal", "SCOPE")
+    approved = frozenset({card})
+    assert lab.fit([one], approved)["triage", "signal"] == "OWNER"
+    assert lab.fit([one, two], approved) == {}
+    lead = ("case-c", card, "leader", "export", "DELIVERY")
+    assert lab.fit([lead], approved)["leader", "export"] == "DELIVERY"
+    for rows, allow in (([one, one], approved), ([one], frozenset()),
+                        ([(*one[:-1], "ALLOW")], approved)):
+        with pytest.raises(ValueError):
+            lab.fit(rows, allow)
