@@ -95,3 +95,38 @@ def declare(db: log.DB, term: Term, ticket: int, now: int) -> bool:
         db.execute("UPDATE cases SET phase='OPEN' WHERE id=?", (ticket,))
         log.record(db, ticket, now, "leader", "OPEN", True)
         return True
+
+
+from sguard import alerts, edge
+from sguard import response as crew
+from sguard.verify import ROLES
+
+
+@dataclass(frozen=True)
+class Release:
+    ticket: int
+    revision: int
+    at: int
+    by: str
+    outcome: str
+
+
+def ready(db: log.DB, ticket: int, now: int, proof: Release) -> bool:
+    row = log.case(db, ticket)
+    if (row["phase"] != "WATCH" or type(proof) is not Release
+            or type(proof.ticket) is not int or proof.ticket != ticket
+            or type(proof.revision) is not int or proof.revision != row["rev"]
+            or proof.by != "service-owner" or proof.outcome != "NO_LOSS"
+            or type(proof.at) is not int or not alerts.notified(db, ticket, "VERIFIED")):
+        return False
+    votes = db.execute("SELECT actor,ts FROM facts WHERE ticket=? AND code='PASS'",
+                       (ticket,)).fetchall()
+    if len(votes) != len(ROLES) or {r[0] for r in votes} != set(ROLES):
+        return False
+    last = db.execute("SELECT max(ts) FROM facts WHERE ticket=? AND code='HEALTH_OK'",
+                      (ticket,)).fetchone()[0]
+    return (last is not None and 0 <= now - last <= 10 and 0 <= now - proof.at <= 10
+            and all(row["sealed"] <= vote[1] <= proof.at <= now for vote in votes)
+            and crew.setting(db) == (0, proof.revision)
+            and not edge.permit(edge.Call("reader", "POST", "/export"))
+            and edge.permit(edge.Call("reader", "GET", "/summary")))
