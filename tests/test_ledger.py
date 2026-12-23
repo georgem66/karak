@@ -28,3 +28,23 @@ def test_record() -> None:
         assert [r[0] for r in db.execute(
             "SELECT dest FROM alerts WHERE seq=? ORDER BY dest", (seq,)
         )] == ["it-owner", "soc", "zone-office"]
+
+
+def test_notice(tmp_path: Path) -> None:
+    path = tmp_path / "state.sqlite"
+    with closing(log.open_db(path)) as db:
+        one = log.notice(db, "desk", "signal", "a" * 32, 7)
+        assert db.wake.is_set() and not db.in_transaction
+        with pytest.raises(ValueError, match="transaction required"):
+            log.enqueue(db, "desk", "signal", "d" * 32, 8)
+    with closing(log.open_db(path)) as db:
+        assert log.notice(db, "desk", "signal", "a" * 32, 8) == one
+        assert not db.wake.is_set()
+        with pytest.raises(ValueError):
+            log.notice(db, "uplink", "signal", "a" * 32, 9)
+        two = log.notice(db, "desk", "signal", "b" * 32, 10)
+        assert log.case(db, one)["phase"] == "NOTICE"
+        assert log.case(db, two)["phase"] == "NOTICE"
+        assert db.execute("SELECT count(*) FROM alerts").fetchone()[0] == 6
+        with pytest.raises(ValueError):
+            log.notice(db, "desk", "signal", "free text", 11)
