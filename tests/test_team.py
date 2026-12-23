@@ -41,3 +41,43 @@ def test_assign() -> None:
         assert alarms == ["ADVISORY_FAILED"]
         assert "PRIVATE" not in "".join(db.iterdump())
         assert log.case(db, ticket)["phase"] == "OPEN"
+
+
+def test_step() -> None:
+    with closing(log.open_db()) as db:
+        crew.baseline(db)
+        frames = []
+        def local(frame: dict) -> str:
+            frames.append(frame)
+            return team.select(frame)
+        model = {("triage", "export"): "SCOPE"}
+        def tick(ts: int) -> dict:
+            return team.step(db, ts, {}, True, lambda: 200, pytest.fail, model, local)
+        assert tick(1) == {}
+        assert edge.protect(db, edge.Call("reader", "GET", "/summary"), 2,
+                            lambda: None, pytest.fail) == 200
+        assert edge.protect(db, edge.Call("reader", "POST", "/export"), 3,
+                            pytest.fail, pytest.fail) == 403
+        assert db.wake.is_set() and not frames
+        assert tick(3) == {1: "APPLIED"}
+        assert tick(4) == {1: "APPLIED"}
+        assert [f["role"] for f in frames] == ["leader", "triage", "watch", "control", "repair"]
+        assert "SCOPE_PRESENT" in frames[3]["answers"]
+        acknowledge(db, 7)
+        for ts in range(10, 71, 5):
+            tick(ts)
+        assert [f["role"] for f in frames[5:]] == ["integrity", "prevention", "stability"]
+        assert log.case(db, 1)["phase"] == "WATCH"
+        acknowledge(db, 71)
+        proof = leader.Release(1, 1, 71, "service-owner", "NO_LOSS")
+        next_term = leader.current(db, 71)
+        assert leader.close(db, next_term, 1, 71, proof, True)
+        assert tick(72) == {} and len(frames) == 8
+        with pytest.raises(PermissionError):
+            bridge.brief(db, 1, "leader", {})
+        again = log.notice(db, "reports", "export", "f" * 32, 73)
+        assert tick(73) == {again: "APPLIED"}
+        assert len(frames) == 13 and frames[8]["role"] == "leader"
+        assert log.case(db, 1)["phase"] == "CLOSED"
+        assert log.case(db, again)["phase"] == "APPLIED"
+        assert not any(r[-1] == "PASS" for r in log.feed(db, again))
