@@ -17,3 +17,22 @@ def consume(db: ledger.DB, org: str, subject: str, purpose: str,
                              "AND purpose=? AND cap=? AND used<=cap-?",
                              (amount, *key, ceiling, amount))
         return updated.rowcount == 1
+
+
+from collections.abc import Callable
+import sqlite3
+
+
+def read_allowed(db: ledger.DB, key: tuple[str, str, str], allowed: bool,
+                 amount: int, limit: int, now: int, event: str,
+                 read: Callable, alarm: Callable) -> bool:
+    try:
+        accepted = allowed is True and consume(db, *key, amount, limit)
+        if not accepted:
+            ledger.notice(db, "desk", "denial", event, now)
+    except sqlite3.Error:
+        alarm("LOCAL_STORE_DOWN")
+        return False
+    if accepted:
+        read(amount)
+    return accepted
