@@ -60,3 +60,22 @@ def test_tick() -> None:
         status = runtime.tick(db, 131, grants, True, pytest.fail, notices.append, pytest.fail)
         assert status == {ticket: "OPERATOR"}
         assert notices == ["RESPONSE_LATE"] and crew.setting(db) == (1, 2)
+
+
+def test_serve() -> None:
+    import asyncio
+    async def exercise() -> None:
+        wake = asyncio.Event()
+        stopped = asyncio.Event()
+        seen = []
+        def step() -> None:
+            seen.append(1)
+            if len(seen) == 2:
+                stopped.set()
+        task = asyncio.create_task(runtime.serve(wake, stopped, step))
+        await asyncio.sleep(0)
+        assert seen == [1]
+        wake.set()
+        await asyncio.wait_for(task, timeout=1)
+        assert seen == [1, 1]
+    asyncio.run(exercise())
