@@ -70,3 +70,25 @@ def test_listener(tmp_path: Path) -> None:
     with relay.listener(site, "soc", tmp_path / "inbox.sqlite") as server:
         assert server.server_address[0] == "127.0.0.1"
         assert server.server_address[1] > 0
+
+
+def test_roundtrip(tmp_path: Path) -> None:
+    from threading import Thread
+    certificates(tmp_path)
+    site, client = relay.contexts(tmp_path)
+    path = tmp_path / "inbox.sqlite"
+    with relay.listener(site, "soc", path) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            port = server.server_address[1]
+            guest = ssl.create_default_context(cafile=str(tmp_path / "ca.pem"))
+            with pytest.raises(OSError):
+                relay.send_local(port, guest, "soc", MESSAGE)
+            assert not path.exists()
+            assert relay.send_local(port, client, "soc", MESSAGE) == "lab:1:soc"
+            assert path.exists()
+        finally:
+            server.shutdown()
+            worker.join(3)
+            assert not worker.is_alive()
