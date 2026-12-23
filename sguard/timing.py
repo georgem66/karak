@@ -28,3 +28,21 @@ def measure(profiles: dict, seen: set[str], evidence: set[str]) -> dict:
             times.sort()
             output[label, name] = tuple(times[ceil(len(times)*q)-1] for q in (.5,.95,.99,1.0))
     return output
+
+
+def reconcile(required: set[str], binding: dict, packets: dict) -> dict:
+    if type(required) is not set or not required or type(packets) is not dict:
+        raise ValueError("empty or malformed scope")
+    if set(binding) != {"scope", "candidate", "policy"} or set(packets) != required:
+        raise ValueError("unmatched scope")
+    if not all(type(v) is str and v.strip() for v in (*required, *binding.values())):
+        raise ValueError("invalid identifiers")
+    seen, evidence, results = set(), set(), {}
+    for route in sorted(required):
+        record = packets[route]
+        if type(record) is not dict or set(record) != set(binding) | {"route", "profiles"}:
+            raise ValueError("bad packet")
+        if record["route"] != route or any(record[k] != v for k, v in binding.items()):
+            raise ValueError("mismatched binding")
+        results[route] = measure(record["profiles"], seen, evidence)
+    return results
