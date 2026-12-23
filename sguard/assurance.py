@@ -30,3 +30,24 @@ def triage(applicability: str, active_exploitation: bool, fresh: bool) -> tuple[
     if applicability == "MATCH":
         return "HOLD", "URGENT" if active_exploitation else "REMEDIATE"
     return "HOLD", "CHECK"
+
+
+import sqlite3
+from collections.abc import Callable
+from sguard import ledger
+
+
+def admission(db: ledger.DB, event: str, revision: str, build: str, reports: tuple[Finding, ...],
+              advisory: tuple[str, bool, bool], now: int, ttl: int,
+              request_review: Callable, alarm: Callable) -> str:
+    decision, reason = triage(*advisory)
+    if release(revision, build, reports, now, ttl) == "REVIEW" and decision == "REVIEW":
+        request_review(build)
+        return "REVIEW"
+    if reason == "RECORD":
+        reason = "CHECK"
+    try:
+        ledger.notice(db, "desk", "gap" if reason == "CHECK" else "signal", event, now)
+    except sqlite3.Error:
+        alarm("LOCAL_STORE_DOWN")
+    return reason
