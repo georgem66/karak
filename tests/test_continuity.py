@@ -24,3 +24,16 @@ def test_restored() -> None:
                 replace(trial, permitted=False), replace(trial, business=False),
                 replace(trial, max_loss=True)):
         assert c.restored(bad) == "HOLD"
+
+
+def test_reconnect() -> None:
+    trial = c.Trial(100, 95, 130, 30, 5, True, True, True, True)
+    votes = (("integrity", "a", 3, True), ("prevention", "b", 3, True),
+             ("stability", "c", 3, True))
+    assert c.reconnect(trial, 3, votes, "worker", True) == "OWNER_REVIEW"
+    for altered in (votes[:2], votes + votes[:1], votes[:2] + (("stability", "a", 3, True),),
+                    votes[:2] + (("stability", "c", 2, True),),
+                    votes[:2] + (("stability", "c", 3, False),)):
+        assert c.reconnect(trial, 3, altered, "worker", True) == "HOLD"
+    assert c.reconnect(trial, 3, votes, "c", True) == "HOLD"
+    assert c.reconnect(trial, 3, votes, "worker", False) == "HOLD"
