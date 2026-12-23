@@ -26,3 +26,25 @@ def test_triage() -> None:
     for result in ("UNKNOWN", "", "other"):
         assert a.triage(result, False, True) == ("HOLD", "CHECK")
     assert a.triage("NOT_AFFECTED", False, False) == ("HOLD", "CHECK")
+
+
+def test_admission() -> None:
+    from contextlib import closing
+    from sguard import ledger, team
+    queue, alarms, calls = [], [], []
+    with closing(ledger.open_db()) as db:
+        def check(rows, state, event):
+            return a.admission(db, event, "rev1", "pkg1", rows, state, 12, 5,
+                               queue.append, alarms.append)
+        assert check(results(), ("MATCH", True, True), "a" * 32) == "URGENT"
+        assert check(results(), ("MATCH", True, True), "a" * 32) == "URGENT"
+        assert check((), ("NOT_AFFECTED", False, True), "b" * 32) == "CHECK"
+        assert queue == [] and db.wake.is_set()
+        def local(frame):
+            calls.append(frame["role"])
+            return team.select(frame)
+        assert team.step(db, 12, {}, True, lambda: 200, alarms.append, {}, local) == {
+            1: "OPERATOR", 2: "OPERATOR"}
+        assert calls.count("leader") == 2 and not alarms
+        assert check(results(), ("NOT_AFFECTED", False, True), "c" * 32) == "REVIEW"
+        assert queue == ["pkg1"]
