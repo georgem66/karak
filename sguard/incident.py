@@ -51,3 +51,22 @@ async def first_signal(db: ledger.DB, effect: Callable, alarm: Callable) -> tupl
         stop.set()
         db.wake.set()
         await asyncio.wait_for(listener, 1)
+
+
+from dataclasses import replace
+
+
+def offline(db: ledger.DB, effect: Callable, alarm: Callable) -> tuple:
+    op = mandate.Operation("a", "root7", "agent", "read", "summary", "desk", "review", 10)
+    grant = mandate.Permit(op, 50)
+    bad = replace(op, target="other")
+    first = request(db, bad, grant, 5, "1" * 32, effect, alarm)
+    def failed(frame: dict) -> str:
+        if frame["role"] == "leader":
+            raise TimeoutError("private-model-error")
+        return team.select(frame)
+    team.step(db, 5, {}, True, lambda: 200, alarm, {}, failed)
+    retry = request(db, op, grant, 6, "2" * 32, effect, alarm)
+    other = replace(op, job="root8")
+    normal = request(db, other, mandate.Permit(other, 50), 6, "3" * 32, effect, alarm)
+    return first, retry, normal
