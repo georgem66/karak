@@ -47,3 +47,27 @@ def test_retry() -> None:
         with db:
             log.record(db, key, 201, "invalid", "PRIVATE", True)
         assert alerts.deliver(db, 201, pytest.fail, failures.append)
+
+
+def test_sender() -> None:
+    import httpx
+    calls = []
+    def reply(req: httpx.Request) -> httpx.Response:
+        calls.append(str(req.url))
+        return httpx.Response(200, json={"receipt": req.headers["Idempotency-Key"]})
+    safe = dict(id="lab:1:soc", ticket=1, point="reports", tag="export", code="NOTICE", at=5)
+    with httpx.Client(transport=httpx.MockTransport(reply)) as client:
+        send = alerts.sender({"soc": ("https://127.0.0.1:9443/inbox", client)})
+        for bad in (dict(safe, data="PRIVATE"), dict(safe, code="PRIVATE"),
+                    dict(safe, ticket=True), dict(safe, id="lab:1:peer")):
+            with pytest.raises(ValueError):
+                send("soc", bad)
+        with pytest.raises(ValueError):
+            alerts.sender({"soc": ("https://public.invalid/inbox", client)})
+        assert not calls
+        assert send("soc", safe) == "lab:1:soc"
+        with pytest.raises(ValueError):
+            send("outside", {"id": "other"})
+        with pytest.raises(ValueError):
+            alerts.sender({"soc": ("http://soc.invalid/inbox", client)})
+        assert calls == ["https://127.0.0.1:9443/inbox"]
