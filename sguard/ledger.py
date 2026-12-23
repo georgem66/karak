@@ -99,3 +99,9 @@ def notice(db: DB, point: str, tag: str, event: str, now: int) -> int:
     if created:
         db.wake.set()
     return ticket
+
+
+def feed(db: DB, ticket: int, after: int = 0) -> list[tuple]:
+    rows = db.execute("SELECT seq,ts,actor,code FROM facts "
+                      "WHERE ticket=? AND seq>? ORDER BY seq LIMIT 100", (ticket, after))
+    return [tuple(row) for row in rows]
