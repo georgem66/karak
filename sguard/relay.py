@@ -34,3 +34,17 @@ def accept(path: Path, peer: str, dest: str, raw: bytes, header: str) -> str:
         if db.execute("SELECT body FROM inbox WHERE id=?", (key,)).fetchone()[0] != item:
             raise ValueError("conflict")
     return key
+
+
+import ssl
+
+
+def contexts(folder: Path) -> tuple[ssl.SSLContext, ssl.SSLContext]:
+    site = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    for ctx, name in ((site, "site"), (client, "lab")):
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.load_verify_locations(cafile=str(folder / "ca.pem"))
+        ctx.load_cert_chain(folder / f"{name}.pem", folder / f"{name}.key")
+    return site, client
