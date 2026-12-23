@@ -13,3 +13,28 @@ def reserve(db: log.DB, ticket: int, role: str, now: int) -> bool:
             return False
         log.record(db, ticket, now, role, "ASSIGNED")
         return True
+
+
+from collections.abc import Callable
+
+
+def assign(db: log.DB, model: dict, local: Callable, alarm: Callable) -> Callable:
+    def bind(ticket: int, now: int) -> Callable:
+        def send(role: str) -> None:
+            if not reserve(db, ticket, role, now):
+                return
+            brief = bridge.brief(db, ticket, role, model)
+            frame = {k: brief[k] for k in ("role", "tag", "choices", "suggestion")}
+            frame["answers"] = bridge.answers(db, ticket, role)
+            try:
+                choice = local(frame)
+                if type(choice) is not str or choice not in bridge.REQUESTS[role]:
+                    raise ValueError("unapproved response")
+                bridge.offer(db, ticket, role, choice, now)
+            except (OSError, ValueError, PermissionError, RuntimeError):
+                alarm("ADVISORY_FAILED")
+                return
+            with db:
+                log.record(db, ticket, now, role, "RETURNED")
+        return send
+    return bind
