@@ -66,3 +66,25 @@ def stability(db: log.DB, ticket: int, rev: int, now: int) -> bool:
     return (times[-1] - times[0] >= 60 and 0 <= times[0] - start <= 10
             and 0 <= now - times[-1] <= 10
             and all(0 < b - a <= 10 for a, b in zip(times, times[1:])))
+
+
+def review(db: log.DB, ticket: int, rev: int, now: int, role: str) -> str:
+    tests = {"integrity": integrity, "prevention": prevention, "stability": stability}
+    if role not in tests:
+        raise PermissionError("role")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        window(db, ticket, rev, now)
+        prior = {r[0] for r in db.execute(
+            "SELECT actor FROM facts WHERE ticket=? AND code='PASS'", (ticket,))}
+        if role in prior:
+            raise ValueError("duplicate role")
+        if not crew.complete(db, ticket):
+            return crew.move(db, ticket, "VERIFY", "OPERATOR", "coordinator", "VETO", now, page=True)
+        ok = tests[role](db, ticket, rev, now)
+        log.record(db, ticket, now, role, "PASS" if ok else "FAIL")
+        if ok and (prior | {role}) != set(ROLES):
+            return "VERIFY"
+        if ok and all(fn(db, ticket, rev, now) for fn in tests.values()):
+            return crew.move(db, ticket, "VERIFY", "WATCH", "coordinator", "VERIFIED", now, page=True)
+        return crew.move(db, ticket, "VERIFY", "OPERATOR", "coordinator", "VETO", now, page=True)
