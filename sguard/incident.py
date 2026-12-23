@@ -70,3 +70,21 @@ def offline(db: ledger.DB, effect: Callable, alarm: Callable) -> tuple:
     other = replace(op, job="root8")
     normal = request(db, other, mandate.Permit(other, 50), 6, "3" * 32, effect, alarm)
     return first, retry, normal
+
+
+import json
+from contextlib import closing
+
+
+def demonstrate() -> dict:
+    effects, alarms = [], []
+    with closing(ledger.open_db()) as first:
+        outcomes = asyncio.run(first_signal(first, effects.append, alarms.append))
+    with closing(ledger.open_db()) as second:
+        outage = offline(second, effects.append, alarms.append)
+    return {"first_signal": list(outcomes), "model_timeout": list(outage),
+            "allowed_summaries": effects.count("summary"), "alarms": alarms}
+
+
+if __name__ == "__main__":
+    print(json.dumps(demonstrate(), sort_keys=True))
