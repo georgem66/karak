@@ -37,6 +37,9 @@ def protect(db: log.DB, req: Call, now: int, summary: Callable[[], None],
 import time
 
 
+from sguard import boundary
+
+
 def wsgi(db: log.DB, summary: Callable[[], None], alarm: Callable[[str], None]) -> Callable:
     def app(env: dict, start: Callable) -> list[bytes]:
         empty = (env.get("CONTENT_LENGTH", "") in ("", "0")
@@ -44,6 +47,10 @@ def wsgi(db: log.DB, summary: Callable[[], None], alarm: Callable[[str], None]) 
         req = Call(env.get("guard.actor"), env.get("REQUEST_METHOD", ""),
                    env.get("PATH_INFO", ""), env.get("QUERY_STRING", ""), 0 if empty else 1)
         code = protect(db, req, int(time.time()), summary, alarm)
+        out = []
+        if code == 200 and not boundary.egress("service", "status", out.append):
+            alarm("OUTPUT_DENIED")
+            code = 403
         start("200 OK" if code == 200 else "403 Forbidden", [("Content-Type", "text/plain")])
-        return [b"ok" if code == 200 else b"denied"]
+        return out if code == 200 else [b"denied"]
     return app
