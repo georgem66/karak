@@ -29,3 +29,14 @@ def test_gaps() -> None:
     assert sensors.gaps({"reports": "block"}, {"reports": 101}, {}, 100) == {"reports": "stale"}
     with pytest.raises(ValueError):
         sensors.gaps({}, {}, {}, 100)
+
+
+def test_raise_gaps() -> None:
+    with closing(log.open_db()) as db:
+        gaps = {"desk": "stale", "new-device": "unknown"}
+        ids = {"desk": "1" * 32, "new-device": "2" * 32}
+        tickets = sensors.raise_gaps(db, gaps, ids, 90)
+        assert sensors.raise_gaps(db, gaps, ids, 91) == tickets
+        assert log.case(db, tickets["new-device"])["point"] == "unknown"
+        assert log.case(db, tickets["desk"])["tag"] == "gap"
+        assert db.execute("SELECT count(*) FROM alerts").fetchone()[0] == 6
