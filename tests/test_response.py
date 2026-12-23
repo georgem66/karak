@@ -42,3 +42,16 @@ def test_contain() -> None:
         crew.scope(db, ticket, 11)
         assert crew.contain(db, ticket, 12) == "HELD"
         assert log.feed(db, ticket)[-1][2:] == ("control", "DENY_ACTIVE")
+
+
+def test_baseline() -> None:
+    with closing(log.open_db()) as db:
+        crew.baseline(db)
+        assert crew.setting(db) == (0, 1)
+        assert not crew.service_allows(db, "export")
+        assert crew.service_allows(db, "summary")
+        assert not crew.service_allows(db, "other")
+        with db:
+            db.execute("UPDATE config SET enabled=1, rev=2 WHERE feature='export'")
+        crew.baseline(db)
+        assert crew.service_allows(db, "export")
