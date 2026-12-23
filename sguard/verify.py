@@ -88,3 +88,24 @@ def review(db: log.DB, ticket: int, rev: int, now: int, role: str) -> str:
         if ok and all(fn(db, ticket, rev, now) for fn in tests.values()):
             return crew.move(db, ticket, "VERIFY", "WATCH", "coordinator", "VERIFIED", now, page=True)
         return crew.move(db, ticket, "VERIFY", "OPERATOR", "coordinator", "VETO", now, page=True)
+
+
+def patrol(db: log.DB, ticket: int, now: int, fresh: bool) -> str:
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        row = log.case(db, ticket)
+        phase = row["phase"]
+        if phase not in {"VERIFY", "WATCH"}:
+            return phase
+        late = phase == "VERIFY" and now - row["sealed"] > 120
+        if phase == "WATCH":
+            last = db.execute("SELECT max(ts) FROM facts WHERE ticket=? AND code='HEALTH_OK'",
+                              (ticket,)).fetchone()[0]
+            late = last is None or not 0 <= now - last <= 10
+        try:
+            intact = crew.setting(db) == (0, row["rev"])
+        except ValueError:
+            intact = False
+        if fresh is True and intact and not late:
+            return phase
+        return crew.move(db, ticket, phase, "OPERATOR", "watch", "REOPEN", now, page=True)
