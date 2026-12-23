@@ -42,3 +42,18 @@ def test_wsgi() -> None:
             list(app(request, lambda status, headers: codes.append(status)))
         assert codes == ["403 Forbidden", "200 OK", "403 Forbidden"]
         assert len(calls) == 1
+
+
+def test_status_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sguard import boundary
+    env = {"REQUEST_METHOD": "GET", "PATH_INFO": "/summary", "guard.actor": "reader"}
+    results = []
+    with closing(log.open_db()) as db:
+        alarms = []
+        app = edge.wsgi(db, lambda: b"PRIVATE", alarms.append)
+        status = lambda code, headers: results.append(code)
+        assert app(env, status) == [b"ok"]
+        monkeypatch.setattr(boundary, "egress", lambda actor, channel, write: False)
+        assert app(env, status) == [b"denied"]
+        assert results == ["200 OK", "403 Forbidden"]
+        assert alarms == ["OUTPUT_DENIED"]
