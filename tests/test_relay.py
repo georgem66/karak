@@ -92,3 +92,30 @@ def test_roundtrip(tmp_path: Path) -> None:
             server.shutdown()
             worker.join(3)
             assert not worker.is_alive()
+
+
+def test_fanout(tmp_path: Path) -> None:
+    import sqlite3
+    from contextlib import ExitStack, closing
+    from threading import Thread
+    from sguard import alerts, edge, ledger
+    certificates(tmp_path)
+    site, client = relay.contexts(tmp_path)
+    ports = {}
+    with ExitStack() as stack:
+        db = stack.enter_context(closing(ledger.open_db()))
+        for dest in ledger.routes("reports"):
+            receiver = relay.listener(site, dest, tmp_path / (dest + ".sqlite"))
+            stack.enter_context(receiver)
+            worker = Thread(target=receiver.serve_forever, daemon=True)
+            worker.start()
+            stack.callback(worker.join, 3)
+            stack.callback(receiver.shutdown)
+            ports[dest] = receiver.server_address[1]
+        request = edge.Call("reader", "POST", "/export")
+        assert edge.protect(db, request, 10, pytest.fail, pytest.fail) == 403
+        assert relay.fanout(db, ports, client, 10, pytest.fail) == 3
+        assert alerts.notified(db, 1)
+        for dest in ports:
+            with closing(sqlite3.connect(tmp_path / (dest + ".sqlite"))) as inbox:
+                assert inbox.execute("SELECT id FROM inbox").fetchall() == [(f"lab:1:{dest}",)]
