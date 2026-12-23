@@ -27,3 +27,18 @@ def test_measure() -> None:
     del data["peak"]
     with pytest.raises(ValueError):
         timing.measure(data, set(), set())
+
+
+def test_reconcile() -> None:
+    scope = {"scope": "s1", "candidate": "R5", "policy": "p7"}
+    required = {"web:reports", "api:payroll"}
+    packets = {r: dict(scope, route=r, profiles=series(r)) for r in required}
+    assert set(timing.reconcile(required, scope, packets)) == required
+    for bad in ({}, {"web:reports": packets["web:reports"]},
+                dict(packets, extra={}),
+                {**packets, "web:reports": dict(packets["web:reports"], candidate="old")},
+                {**packets, "web:reports": dict(packets["api:payroll"], route="web:reports")}):
+        with pytest.raises(ValueError):
+            timing.reconcile(required, scope, bad)
+    with pytest.raises(ValueError):
+        timing.reconcile(set(), scope, {})
