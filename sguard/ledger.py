@@ -1,0 +1,29 @@
+import asyncio
+import sqlite3
+from pathlib import Path
+
+class DB(sqlite3.Connection):
+    wake: asyncio.Event
+    local_term: object | None = None
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS cases(
+ id INTEGER PRIMARY KEY, point TEXT NOT NULL, tag TEXT NOT NULL,
+ event TEXT NOT NULL UNIQUE, phase TEXT NOT NULL, opened INTEGER NOT NULL,
+ rev INTEGER, sealed INTEGER
+);
+CREATE TABLE IF NOT EXISTS facts(
+ seq INTEGER PRIMARY KEY, ticket INTEGER NOT NULL REFERENCES cases(id),
+ ts INTEGER NOT NULL, actor TEXT NOT NULL, code TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS by_ticket ON facts(ticket,seq);
+"""
+
+
+def open_db(path: Path | str = ":memory:") -> DB:
+    db = sqlite3.connect(path, isolation_level="IMMEDIATE", timeout=0.25, factory=DB)
+    db.wake = asyncio.Event()
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    db.executescript(SCHEMA)
+    return db
