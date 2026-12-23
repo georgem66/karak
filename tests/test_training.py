@@ -24,3 +24,13 @@ def test_grade() -> None:
         with db:
             log.record(db, ticket, 77, "repair", "ASSIGNED")
         assert not training.grade(db, ticket)
+
+
+def test_outages() -> None:
+    from sguard.research import REQUESTS
+    for role in REQUESTS:
+        result = training.outage(role)
+        assert result["phase"] == "OPERATOR" and result["alarms"] == ["ADVISORY_FAILED"]
+        assert result["closed"] == 0 and result["calls"] == 1
+        assert result["export_allowed"] is False
+        assert result["leaked"] is False
