@@ -26,3 +26,15 @@ def test_request(tmp_path) -> None:
                                       str(index) * 32, seen.append, pytest.fail)
             assert result == expected
         assert seen == ["summary", "summary"]
+
+
+def test_first_signal() -> None:
+    import asyncio
+    with closing(ledger.open_db()) as db:
+        output = []
+        result = asyncio.run(incident.first_signal(db, output.append, pytest.fail))
+        assert result == ("ALLOW", "HOLD", "HOLD", "ALLOW")
+        assert output == ["summary", "summary"]
+        assert ledger.case(db, 1)["tag"] == "signal"
+        assert ledger.case(db, 1)["phase"] == "OPERATOR"
+        assert ledger.case(db, 2)["phase"] == "OPERATOR"
