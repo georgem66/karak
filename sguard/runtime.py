@@ -101,10 +101,11 @@ async def serve(wake: asyncio.Event, stopped: asyncio.Event, step: Callable) -> 
         step()
         if stopped.is_set():
             break
-        try:
-            await asyncio.wait_for(wake.wait(), timeout=5)
-        except TimeoutError:
-            continue
+        async with asyncio.TaskGroup() as group:
+            signals = {group.create_task(event.wait()) for event in (wake, stopped)}
+            _, pending = await asyncio.wait(signals, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
 
 
 from sguard import sensors
