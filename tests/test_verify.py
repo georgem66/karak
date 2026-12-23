@@ -28,3 +28,12 @@ def test_window() -> None:
         for rev, ts in ((2, 16), (3, 14), (3, 136)):
             with pytest.raises(ValueError):
                 audit.window(db, ticket, rev, ts)
+
+
+def test_integrity() -> None:
+    with closing(log.open_db()) as db:
+        ticket = sealed(db)
+        assert audit.integrity(db, ticket, 3, 16)
+        with db:
+            db.execute("UPDATE config SET rev=4 WHERE feature='export'")
+        assert not audit.integrity(db, ticket, 3, 17)
