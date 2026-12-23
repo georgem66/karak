@@ -73,3 +73,35 @@ def answers(db: log.DB, ticket: int, role: str) -> list[str]:
         if code in allowed and (role not in ROLES or origin not in ROLES or origin == role):
             visible.append(code)
     return visible
+
+
+import sqlite3
+import time
+from mcp import types
+from mcp.server.lowlevel import Server
+
+
+def server(db: log.DB, ticket: int, role: str, model: dict) -> Server:
+    ctx = brief(db, ticket, role, model)
+    app = Server("guard-swarm")
+    base = {"type": "object", "additionalProperties": False}
+
+    @app.list_tools()
+    async def tools() -> list[types.Tool]:
+        request = dict(base, properties={"code": {"enum": ctx["choices"]}}, required=["code"])
+        return [types.Tool(name="guard_brief", inputSchema=dict(base, properties={})),
+                types.Tool(name="guard_request", inputSchema=request)]
+
+    @app.call_tool(validate_input=False)
+    async def call(name: str, args: dict) -> dict:
+        try:
+            if name == "guard_brief" and not args:
+                return dict(brief(db, ticket, role, model), requests=requests(db, ticket, role),
+                            answers=answers(db, ticket, role))
+            if name == "guard_request" and set(args) == {"code"} and type(args["code"]) is str:
+                offer(db, ticket, role, args["code"], int(time.time()))
+                return {"status": "RECORDED"}
+        except (PermissionError, LookupError, ValueError, sqlite3.Error):
+            return {"status": "DENIED"}
+        return {"status": "DENIED"}
+    return app
