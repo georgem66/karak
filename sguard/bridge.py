@@ -105,3 +105,26 @@ def server(db: log.DB, ticket: int, role: str, model: dict) -> Server:
             return {"status": "DENIED"}
         return {"status": "DENIED"}
     return app
+
+
+import asyncio
+import sys
+from contextlib import closing
+from pathlib import Path
+from mcp.server.stdio import stdio_server
+
+
+async def main(path: Path, ticket: int, role: str) -> None:
+    if path.name != "lab.sqlite" or path.is_symlink() or not path.is_file():
+        raise ValueError("invalid lab file")
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True,
+                                 isolation_level="IMMEDIATE")) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        app = server(db, ticket, role, {})
+        async with stdio_server() as (read, write):
+            await app.run(read, write, app.create_initialization_options())
+
+
+if __name__ == "__main__":
+    asyncio.run(main(Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]))
