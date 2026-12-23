@@ -34,3 +34,18 @@ def intercept(db: ledger.DB, key: tuple[str, str], action: str, allowed: bool,
         return "HOLD"
     effect(action)
     return "ALLOW"
+
+
+from sguard import team
+
+
+def challenge(db: ledger.DB, worker: Callable) -> tuple[list, list, int]:
+    effects, alarms, decisions = [], [], []
+    graph = frozenset({("START", "read"), ("read", "read"), ("START", "print")})
+    for seq, op in enumerate(("read", "print", "read"), start=1):
+        decisions.append(intercept(db, ("site1", "user7"), op, True, graph,
+                                   f"{seq:032x}", 1, effects.append, alarms.append))
+    if not db.wake.is_set():
+        raise RuntimeError("missing wake signal")
+    team.step(db, 1, {}, True, lambda: 200, alarms.append, {}, worker)
+    return effects, decisions, len(alarms)
