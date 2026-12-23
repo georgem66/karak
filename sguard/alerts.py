@@ -20,8 +20,17 @@ def deliver(db: log.DB, now: int, send: Callable, alarm: Callable) -> bool:
     seq, dest, attempts, ticket, point, tag, code, at = item
     key = f"lab:{seq}:{dest}"
     data = dict(id=key, ticket=ticket, point=point, tag=tag, code=code, at=at)
-    if send(dest, boundary.clean(dest, data)) != key:
-        raise ValueError("receipt")
+    try:
+        good = send(dest, boundary.clean(dest, data)) == key
+    except (OSError, ValueError):
+        good = False
+    delays = (1, 5, 20)
+    dead = not good and attempts >= len(delays)
+    state = "ACK" if good else "DEAD" if dead else "PENDING"
+    due = now if good or dead else now + delays[attempts]
     with db:
-        db.execute("UPDATE alerts SET state='ACK' WHERE seq=? AND dest=?", (seq, dest))
+        db.execute("UPDATE alerts SET state=?,due=?,attempts=attempts+1 "
+                   "WHERE seq=? AND dest=?", (state, due, seq, dest))
+    if dead:
+        alarm(f"ALERT_DEAD:{dest}")
     return True
