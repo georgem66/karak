@@ -84,7 +84,7 @@ async def listen(db: log.DB, ready: asyncio.Event, stop: asyncio.Event,
             if not reserve(db, ticket, role, now):
                 return
 
-            term = db.local_term
+            term = leader.current(db, now)
             snapshot = log.case(db, ticket)
 
             def deliver(choice):
