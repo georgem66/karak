@@ -85,6 +85,7 @@ async def listen(db: log.DB, ready: asyncio.Event, stop: asyncio.Event,
                 return
 
             term = db.local_term
+            snapshot = log.case(db, ticket)
 
             def deliver(choice):
                 if stop.is_set():
@@ -94,6 +95,8 @@ async def listen(db: log.DB, ready: asyncio.Event, stop: asyncio.Event,
                         raise ValueError("no reply")
                     at = clock()
                     leader.check(db, term, at)
+                    if at < now or log.case(db, ticket) != snapshot:
+                        raise PermissionError("stale assignment")
                     _record(db, ticket, role, choice, at)
                 except PermissionError:
                     alarm("ADVISORY_STALE")
