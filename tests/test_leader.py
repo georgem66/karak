@@ -41,3 +41,24 @@ def test_corroborated() -> None:
                      (a, leader.Receipt(ticket, "b" * 32, 1, "witness", 10))):
             assert not leader.corroborated(db, ticket, pair, 10)
         assert not leader.corroborated(db, ticket, (a, b), 41)
+
+
+def test_declare() -> None:
+    with closing(log.open_db()) as db:
+        term = leader.claim(db, "primary", 10)
+        ticket = log.notice(db, "reports", "export", "a" * 32, 10)
+        assert db.wake.is_set()
+        assert leader.declare(db, term, ticket, 10)
+        assert not leader.declare(db, term, ticket, 10)
+        assert log.case(db, ticket)["phase"] == "OPEN"
+        assert [r[-1] for r in log.feed(db, ticket)] == ["NOTICE", "OPEN"]
+        other = log.notice(db, "desk", "gap", "b" * 32, 12)
+        with pytest.raises(PermissionError):
+            leader.declare(db, term, other, 40)
+        assert log.case(db, other)["phase"] == "NOTICE"
+        assert leader.declare(db, leader.current(db, 40), other, 40)
+        assert log.case(db, ticket)["phase"] == "OPEN"
+        repeat = log.notice(db, "reports", "export", "f" * 32, 41)
+        assert leader.declare(db, leader.current(db, 41), repeat, 41)
+        assert log.case(db, ticket)["phase"] == "SUPERSEDED"
+        assert log.case(db, other)["phase"] == "OPEN"
