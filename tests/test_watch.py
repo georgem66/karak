@@ -48,3 +48,16 @@ def test_challenge() -> None:
         assert roles[0] == "leader"
         assert ledger.case(db, 1)["phase"] == "OPERATOR"
         assert ledger.case(db, 2)["phase"] == "OPERATOR"
+
+
+def test_response_gate() -> None:
+    from dataclasses import replace
+    sample = watch.Trace(0, 10, 100, 1000, 5000, 0, 0, True)
+    assert watch.response_gate(sample) == "REVIEW"
+    for bad in (replace(sample, decision=11), replace(sample, dispatch=101),
+                replace(sample, contained=1001), replace(sample, alerted=5001),
+                replace(sample, dispatch=-1), replace(sample, contained=None),
+                replace(sample, leaked=1), replace(sample, retries=1),
+                replace(sample, retries=False), replace(sample, normal=False)):
+        assert watch.response_gate(bad) == "HOLD"
+    assert watch.response_gate(replace(sample, contained=12, dispatch=95)) == "REVIEW"
