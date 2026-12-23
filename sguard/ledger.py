@@ -46,3 +46,22 @@ CREATE TABLE IF NOT EXISTS alerts(
 
 def routes(point: str) -> tuple[str, ...]:
     return ("soc", *TARGETS[point])
+
+
+def case(db: DB, ticket: int) -> sqlite3.Row:
+    row = db.execute("SELECT * FROM cases WHERE id=?", (ticket,)).fetchone()
+    if row is None:
+        raise LookupError("unknown incident")
+    return row
+
+
+def record(db: DB, ticket: int, now: int, actor: str, code: str,
+           alert: bool = False) -> int:
+    seq = db.execute(
+        "INSERT INTO facts(ticket,ts,actor,code) VALUES(?,?,?,?)",
+        (ticket, now, actor, code),
+    ).lastrowid
+    if alert:
+        db.executemany("INSERT INTO alerts(seq,dest,due) VALUES(?,?,?)",
+                       [(seq, d, now) for d in routes(case(db, ticket)["point"])])
+    return int(seq)
