@@ -41,3 +41,13 @@ def test_fit() -> None:
                         ([(*one[:-1], "ALLOW")], approved)):
         with pytest.raises(ValueError):
             lab.fit(rows, allow)
+
+
+def test_score() -> None:
+    source = lab.card("OISF/suricata", "b" * 40, b"test", "GPL-2.0-only")
+    train = [("i1", source, "watch", "gap", "COVERAGE")]
+    hold = [("i2", source, "watch", "gap", "COVERAGE"),
+            ("i3", source, "watch", "signal", "REPEAT")]
+    assert lab.score(train, hold, frozenset({source})) == (1, 1, 2)
+    with pytest.raises(ValueError):
+        lab.score(train, train, frozenset({source}))
