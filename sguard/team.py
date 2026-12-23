@@ -38,3 +38,16 @@ def assign(db: log.DB, model: dict, local: Callable, alarm: Callable) -> Callabl
                 log.record(db, ticket, now, role, "RETURNED")
         return send
     return bind
+
+
+from sguard import runtime
+
+
+def select(frame: dict) -> str:
+    hint = frame["suggestion"]
+    return hint if hint in frame["choices"] else frame["choices"][0]
+
+
+def step(db: log.DB, now: int, grants: dict, fresh: bool, probe: Callable,
+         alarm: Callable, model: dict, local: Callable = select) -> dict:
+    return runtime.tick(db, now, grants, fresh, probe, alarm, assign(db, model, local, alarm))
