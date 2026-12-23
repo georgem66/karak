@@ -124,3 +124,17 @@ def test_patrol(tmp_path: Path) -> None:
     for now, fresh in ((136, True), (30, False)):
         with closing(log.open_db()) as db:
             assert audit.patrol(db, sealed(db), now, fresh) == "OPERATOR"
+
+
+def test_assignments() -> None:
+    with closing(log.open_db()) as db:
+        ticket = sealed(db)
+        assert audit.assignments(db, ticket) == audit.ROLES
+        audit.review(db, ticket, 3, 16, "integrity")
+        assert audit.assignments(db, ticket) == ("prevention", "stability")
+        from sguard import leader
+        newer = attempt(db, 17, leader.Term("primary", 1))
+        assert audit.assignments(db, newer) == audit.assignments(db, ticket) == ()
+        with pytest.raises(ValueError):
+            audit.review(db, ticket, 3, 18, "prevention")
+        assert log.case(db, newer)["phase"] == "OPEN"
