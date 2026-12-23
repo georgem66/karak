@@ -32,3 +32,23 @@ def permitted(op: Operation, permit: Permit, now: int, revoked: set[str]) -> boo
             and op.principal in {"user", "agent", "child", "leader"}
             and (op.verb, op.target, op.destination, op.purpose)
             == ("read", "summary", "desk", "review"))
+
+
+from collections.abc import Callable
+from uuid import uuid4
+import sqlite3
+from sguard import ledger
+
+
+def dispatch(db: ledger.DB, op: Operation, permit: Permit, now: int, revoked: set[str],
+             effect: Callable, alarm: Callable) -> bool:
+    if permitted(op, permit, now, revoked):
+        effect("summary")
+        return True
+    if type(permit) is Permit and type(permit.operation) is Operation:
+        revoked.add(permit.operation.job)
+    try:
+        ledger.notice(db, "desk", "denial", uuid4().hex, now)
+    except sqlite3.Error:
+        alarm("LOCAL_STORE_DOWN")
+    return False
