@@ -21,3 +21,17 @@ def test_matches() -> None:
         bad = replace(item, port=port)
         assert not ports.matches(bad, bad)
     assert not ports.matches(None, item)
+
+
+def test_differences() -> None:
+    item = endpoint()
+    pair = {"a": item}
+    assert ports.differences(pair, pair, pair) == {}
+    widened = {"a": replace(item, audience="public")}
+    assert ports.differences(pair, pair, widened) == {"a": "ROUTE_DRIFT"}
+    assert ports.differences(pair, widened, pair) == {"a": "BIND_DRIFT"}
+    assert ports.differences(pair, {}, pair) == {"a": "MISSING"}
+    assert ports.differences(pair, pair, {}) == {"a": "UNKNOWN"}
+    assert ports.differences({}, {}, pair) == {"a": "UNAPPROVED"}
+    assert ports.differences({}, pair, {}) == {"a": "UNAPPROVED"}
+    assert ports.differences(pair, None, pair) == {"*": "FEED_GAP"}
