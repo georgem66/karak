@@ -28,3 +28,10 @@ def gaps(required: dict, beats: dict, proofs: dict, now: int) -> dict[str, str]:
         ):
             result[point] = "unproven"
     return result
+
+
+def raise_gaps(db: log.DB, missing: dict, ids: dict, now: int) -> dict[str, int]:
+    if set(missing) != set(ids) or len(set(ids.values())) != len(ids):
+        raise ValueError("outage IDs")
+    return {p: log.notice(db, p if p in log.TARGETS else "unknown", "gap", ids[p], now)
+            for p in missing}
