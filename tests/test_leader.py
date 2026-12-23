@@ -62,3 +62,29 @@ def test_declare() -> None:
         assert leader.declare(db, leader.current(db, 41), repeat, 41)
         assert log.case(db, ticket)["phase"] == "SUPERSEDED"
         assert log.case(db, other)["phase"] == "OPEN"
+
+
+def reviewed(db: log.DB) -> int:
+    from test_verify import sealed, health
+    from sguard import verify
+    ticket = sealed(db)
+    health(db, ticket)
+    for role in verify.ROLES:
+        verify.review(db, ticket, 3, 75, role)
+    return ticket
+
+
+def test_ready() -> None:
+    from test_response import acknowledge
+    from dataclasses import replace
+    with closing(log.open_db()) as db:
+        ticket = reviewed(db)
+        proof = leader.Release(ticket, 3, 76, "service-owner", "NO_LOSS")
+        assert not leader.ready(db, ticket, 76, proof)
+        acknowledge(db, 76)
+        assert leader.ready(db, ticket, 76, proof)
+        for bad in (replace(proof, revision=4), replace(proof, outcome="UNKNOWN"),
+                    replace(proof, by="primary"), replace(proof, at=74),
+                    replace(proof, ticket=9), replace(proof, at=77)):
+            assert not leader.ready(db, ticket, 76, bad)
+        assert not leader.ready(db, ticket, 87, proof)
