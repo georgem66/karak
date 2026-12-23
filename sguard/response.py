@@ -86,3 +86,29 @@ def repair(db: log.DB, ticket: int, now: int, grant: Grant | None) -> str:
         db.execute("UPDATE cases SET rev=? WHERE id=?", (rev, ticket))
         return move(db, ticket, "HELD", "APPLIED", "repair",
                     "EXPORT_OFF" if enabled else "NO_CHANGE", now)
+
+
+from sguard import alerts
+
+
+def complete(db: log.DB, ticket: int) -> bool:
+    unfinished = db.execute(
+        "SELECT actor FROM facts WHERE ticket=? AND code='ASSIGNED' "
+        "EXCEPT SELECT actor FROM facts WHERE ticket=? AND code='RETURNED'",
+        (ticket, ticket)).fetchone()
+    return unfinished is None
+
+
+def seal(db: log.DB, ticket: int, now: int) -> str:
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        row = log.case(db, ticket)
+        if (row["phase"] != "APPLIED" or not alerts.notified(db, ticket)
+                or not alerts.notified(db, ticket, "OPEN")):
+            raise ValueError("incomplete response")
+        if not complete(db, ticket):
+            raise ValueError("incomplete assignment")
+        if setting(db) != (0, row["rev"]):
+            raise ValueError("revision changed")
+        db.execute("UPDATE cases SET sealed=? WHERE id=?", (now, ticket))
+        return move(db, ticket, "APPLIED", "VERIFY", "coordinator", "SEALED", now)
