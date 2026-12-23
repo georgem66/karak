@@ -63,3 +63,7 @@ async def listen(db: log.DB, ready: asyncio.Event, stop: asyncio.Event,
         step(db, clock(), {}, fresh(), probe, alarm, {}, local)
         ready.set()
     await runtime.serve(db.wake, stop, pump)
+
+
+def resume_pending(db: log.DB, now: int, local: Callable, alarm: Callable) -> dict:
+    return step(db, now, {}, False, lambda: 503, alarm, {}, local)
