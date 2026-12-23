@@ -13,3 +13,20 @@ def test_permit() -> None:
     assert not edge.permit(edge.Call("reader", "POST", "/export"))
     assert not edge.permit(edge.Call("reader", "GET", "/summary", "mode=all"))
     assert not edge.permit(edge.Call("reader", "GET", "/summary", size=1))
+
+
+def test_protect() -> None:
+    calls = []
+    alarms = []
+    with closing(log.open_db()) as db:
+        def send(req: edge.Call) -> int:
+            return edge.protect(db, req, 10, lambda: calls.append(1), alarms.append)
+        assert send(edge.Call("reader", "POST", "/export")) == 403
+        assert not calls and log.case(db, 1)["tag"] == "export"
+        assert send(edge.Call(None, "GET", "/private")) == 403
+        assert log.case(db, 2)["tag"] == "denial"
+        assert send(edge.Call("reader", "GET", "/summary")) == 200
+        assert calls == [1]
+        db.close()
+        assert send(edge.Call(None, "GET", "/private")) == 403
+        assert alarms == ["LOCAL_STORE_DOWN"] and calls == [1]
