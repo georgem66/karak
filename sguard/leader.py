@@ -46,3 +46,25 @@ def current(db: log.DB, now: int) -> Term:
         return claim(db, term.holder, now)
     check(db, term, now)
     return term
+
+
+@dataclass(frozen=True)
+class Receipt:
+    ticket: int
+    event: str
+    revision: int
+    issuer: str
+    observed: int
+
+
+def corroborated(db: log.DB, ticket: int, receipts: tuple[Receipt, ...], now: int) -> bool:
+    row = log.case(db, ticket)
+    if row["tag"] not in {"export", "signal"} or len(receipts) != 2:
+        return False
+    return (type(now) is int and all(
+        type(r) is Receipt and type(r.ticket) is int and r.ticket == ticket
+        and r.event == row["event"] and type(r.revision) is int and r.revision == 1
+        and type(r.observed) is int and row["opened"] <= r.observed <= now <= r.observed + 30
+        for r in receipts)
+        and {r.issuer for r in receipts} == {"audit", "witness"}
+        and receipts[0].revision == receipts[1].revision)
