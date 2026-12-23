@@ -86,3 +86,13 @@ def listener(ctx: ssl.SSLContext, dest: str, path: Path) -> HTTPServer:
     server = HTTPServer(("127.0.0.1", 0), Handler)
     server.socket = ctx.wrap_socket(server.socket, server_side=True)
     return server
+
+
+import httpx
+from sguard import alerts
+
+
+def send_local(port: int, ctx: ssl.SSLContext, dest: str, data: dict) -> str:
+    url = f"https://127.0.0.1:{port}/inbox"
+    with httpx.Client(verify=ctx, trust_env=False) as client:
+        return alerts.sender({dest: (url, client)})(dest, data)
