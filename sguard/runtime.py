@@ -99,3 +99,13 @@ async def serve(wake: asyncio.Event, stopped: asyncio.Event, step: Callable) -> 
             await asyncio.wait_for(wake.wait(), timeout=5)
         except TimeoutError:
             continue
+
+
+from sguard import sensors
+
+
+def supervise(db: log.DB, required: dict, beats: dict, proofs: dict,
+              outage_ids: dict, now: int) -> dict:
+    missing = sensors.gaps(required, beats, proofs, now)
+    sensors.raise_gaps(db, missing, outage_ids, now)
+    return missing
