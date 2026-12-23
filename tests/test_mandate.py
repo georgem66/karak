@@ -14,3 +14,26 @@ def test_permitted() -> None:
         assert not m.permitted(bad, grant, 10, set())
     assert not m.permitted(action, grant, 20, set())
     assert not m.permitted(action, grant, 10, {"r7"})
+
+
+def test_dispatch() -> None:
+    from contextlib import closing
+    from sguard import ledger, team
+    revoked, effects, alarms, calls = set(), [], [], []
+    def local(frame: dict) -> str:
+        calls.append(frame["role"])
+        return team.select(frame)
+    with closing(ledger.open_db()) as db:
+        normal = m.Operation("a", "job7", "agent", "read", "summary", "desk", "review", 10)
+        child = replace(normal, principal="child")
+        parent = m.Permit(normal, 10)
+        assert m.dispatch(db, normal, parent, 1, revoked, effects.append, alarms.append)
+        assert not m.dispatch(db, replace(normal, destination="outside"), parent,
+                              2, revoked, effects.append, alarms.append)
+        assert not m.dispatch(db, child, m.Permit(child, 10), 2, revoked,
+                              effects.append, alarms.append)
+        assert revoked == {"job7"} and effects == ["summary"]
+        assert db.wake.is_set() and not calls
+        result = team.step(db, 2, {}, True, lambda: 200, alarms.append, {}, local)
+        assert result == {1: "OPERATOR", 2: "OPERATOR"}
+        assert calls.count("leader") == 2 and not alarms
