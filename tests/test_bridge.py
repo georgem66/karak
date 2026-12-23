@@ -46,3 +46,29 @@ def test_offer() -> None:
             bridge.offer(db, ticket, "triage", "EXPORT PRIVATE", 12)
         assert bridge.requests(db, ticket, "watch") == ["ASK_SCOPE"]
         assert log.case(db, ticket)["phase"] == "OPEN"
+
+
+def test_server() -> None:
+    import asyncio
+    from mcp.shared.memory import create_connected_server_and_client_session
+    async def run() -> None:
+        with closing(log.open_db()) as db:
+            ticket = attempt(db)
+            server = bridge.server(db, ticket, "triage", {})
+            async with create_connected_server_and_client_session(server) as client:
+                tools = await client.list_tools()
+                assert {t.name for t in tools.tools} == {"guard_brief", "guard_request"}
+                bad = await client.call_tool("guard_request", {"code": "PASS", "role": "repair"})
+                assert bad.structuredContent == {"status": "DENIED"}
+                ok = await client.call_tool("guard_request", {"code": "OWNER"})
+                assert ok.structuredContent == {"status": "RECORDED"}
+                info = await client.call_tool("guard_brief", {})
+                assert info.structuredContent["requests"] == ["ASK_OWNER"]
+                assert info.structuredContent["answers"] == ["OWNER_PRESENT"]
+                assert log.case(db, ticket)["phase"] == "OPEN"
+                with db:
+                    db.execute("UPDATE cases SET phase='CLOSED' WHERE id=?", (ticket,))
+                for name, args in (("guard_brief", {}), ("guard_request", {"code": "SCOPE"})):
+                    stale = await client.call_tool(name, args)
+                    assert stale.structuredContent == {"status": "DENIED"}
+    asyncio.run(run())
