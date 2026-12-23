@@ -49,3 +49,31 @@ def challenge(db: ledger.DB, worker: Callable) -> tuple[list, list, int]:
         raise RuntimeError("missing wake signal")
     team.step(db, 1, {}, True, lambda: 200, alarms.append, {}, worker)
     return effects, decisions, len(alarms)
+
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Trace:
+    start: int
+    decision: int
+    dispatch: int
+    contained: int
+    alerted: int
+    leaked: int
+    retries: int
+    normal: bool
+
+
+def response_gate(sample: Trace) -> str:
+    times = (sample.decision, sample.dispatch, sample.contained, sample.alerted)
+    if not all(type(v) is int and v >= 0 for v in (sample.start, *times)):
+        return "HOLD"
+    if sample.normal is not True or not all(type(v) is int and v == 0
+                                         for v in (sample.leaked, sample.retries)):
+        return "HOLD"
+    if sample.decision > min(times[1:]):
+        return "HOLD"
+    budgets = (10, 100, 1000, 5000)
+    return "REVIEW" if all(0 <= t - sample.start <= b for t, b in zip(times, budgets)) else "HOLD"
