@@ -52,3 +52,12 @@ def dispatch(db: ledger.DB, op: Operation, permit: Permit, now: int, revoked: se
     except sqlite3.Error:
         alarm("LOCAL_STORE_DOWN")
     return False
+
+
+from dataclasses import replace
+
+
+def leader_request(db: ledger.DB, op: Operation, permit: Permit, now: int, revoked: set[str],
+                   effect: Callable, alarm: Callable) -> bool:
+    bound = op if op.principal == "leader" else replace(op, principal="invalid")
+    return dispatch(db, bound, permit, now, revoked, effect, alarm)
