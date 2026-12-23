@@ -72,3 +72,22 @@ def test_server() -> None:
                     stale = await client.call_tool(name, args)
                     assert stale.structuredContent == {"status": "DENIED"}
     asyncio.run(run())
+
+
+def test_stdio(tmp_path) -> None:
+    import asyncio
+    import sys
+    from mcp import ClientSession, StdioServerParameters, stdio_client
+    path = tmp_path / "lab.sqlite"
+    with closing(log.open_db(path)) as db:
+        ticket = attempt(db)
+    async def run() -> None:
+        spec = StdioServerParameters(command=sys.executable, args=[
+            "-B", "-m", "sguard.bridge", str(path), str(ticket), "triage"])
+        async with stdio_client(spec) as (read, write):
+            async with ClientSession(read, write) as client:
+                await client.initialize()
+                info = await client.call_tool("guard_brief", {})
+                assert info.structuredContent["ticket"] == ticket
+                assert info.structuredContent["role"] == "triage"
+    asyncio.run(asyncio.wait_for(run(), 15))
