@@ -32,3 +32,18 @@ def protect(db: log.DB, req: Call, now: int, summary: Callable[[], None],
     except sqlite3.Error:
         alarm("LOCAL_STORE_DOWN")
     return 403
+
+
+import time
+
+
+def wsgi(db: log.DB, summary: Callable[[], None], alarm: Callable[[str], None]) -> Callable:
+    def app(env: dict, start: Callable) -> list[bytes]:
+        empty = (env.get("CONTENT_LENGTH", "") in ("", "0")
+                 and "HTTP_TRANSFER_ENCODING" not in env and not env.get("SCRIPT_NAME"))
+        req = Call(env.get("guard.actor"), env.get("REQUEST_METHOD", ""),
+                   env.get("PATH_INFO", ""), env.get("QUERY_STRING", ""), 0 if empty else 1)
+        code = protect(db, req, int(time.time()), summary, alarm)
+        start("200 OK" if code == 200 else "403 Forbidden", [("Content-Type", "text/plain")])
+        return [b"ok" if code == 200 else b"denied"]
+    return app
