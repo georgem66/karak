@@ -3,7 +3,10 @@ import threading
 from contextlib import closing
 from dataclasses import replace
 
+import pytest
+
 from sguard import incident, leader, ledger, mandate, team
+from sguard.supervisor import Supervisor
 
 
 async def wait_until(condition):
@@ -220,5 +223,37 @@ def test_stop_does_not_wait_for_worker():
                 stop.set()
                 db.wake.set()
                 await asyncio.wait_for(task, 1)
+
+    asyncio.run(exercise())
+
+
+def test_worker_rejects_overlap_and_reuse_after_timeout():
+    async def exercise():
+        started, release, returned = threading.Event(), threading.Event(), threading.Event()
+        replies = []
+
+        def slow(frame):
+            started.set()
+            release.wait(2)
+            returned.set()
+            return team.select(frame)
+
+        frame = {"choices": ["DELIVERY"], "suggestion": "ABSTAIN"}
+        guard = Supervisor(slow, 0.1)
+        try:
+            guard.submit(frame, replies.append)
+            await wait_until(started.is_set)
+            with pytest.raises(RuntimeError, match="unavailable"):
+                guard.submit(frame, replies.append)
+            await wait_until(lambda: bool(replies))
+            assert replies == [None] and guard.failed
+            with pytest.raises(RuntimeError, match="unavailable"):
+                guard.submit(frame, replies.append)
+            release.set()
+            await wait_until(returned.is_set)
+            assert replies == [None]
+        finally:
+            release.set()
+            guard.close()
 
     asyncio.run(exercise())
