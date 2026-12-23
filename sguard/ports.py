@@ -47,3 +47,22 @@ def differences(required: dict, host: dict | None, edge: dict | None) -> dict:
         elif not matches(required[alias], edge[alias]):
             issues[alias] = "ROUTE_DRIFT"
     return issues
+
+
+from collections.abc import Callable
+import sqlite3
+from sguard import ledger
+
+
+def publish(db: ledger.DB, approval: Binding | None, actual: Binding,
+            fresh: bool, event: str, now: int, effect: Callable,
+            alarm: Callable) -> str:
+    if fresh is True and matches(approval, actual):
+        effect(actual)
+        return "APPROVED_PATH"
+    try:
+        tag = "denial" if fresh is True else "gap"
+        ledger.notice(db, "uplink", tag, event, now)
+    except (ValueError, sqlite3.Error):
+        alarm("PORT_CONTROL_GAP")
+    return "HOLD"
