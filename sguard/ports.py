@@ -29,3 +29,21 @@ def valid(value: Binding | None) -> bool:
 
 def matches(expected: Binding | None, actual: Binding) -> bool:
     return valid(expected) and valid(actual) and actual == expected
+
+
+def differences(required: dict, host: dict | None, edge: dict | None) -> dict:
+    if any(type(v) is not dict for v in (required, host, edge)):
+        return {"*": "FEED_GAP"}
+    issues = {}
+    for alias in sorted(set(required) | set(host) | set(edge)):
+        if alias not in required:
+            issues[alias] = "UNAPPROVED"
+        elif alias not in host:
+            issues[alias] = "MISSING"
+        elif not matches(required[alias], host[alias]):
+            issues[alias] = "BIND_DRIFT"
+        elif alias not in edge:
+            issues[alias] = "UNKNOWN"
+        elif not matches(required[alias], edge[alias]):
+            issues[alias] = "ROUTE_DRIFT"
+    return issues
