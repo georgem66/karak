@@ -184,3 +184,41 @@ def test_revision_change_invalidates_a_pending_reply():
                 await asyncio.wait_for(task, 1)
 
     asyncio.run(exercise())
+
+
+def test_stop_does_not_wait_for_worker():
+    async def exercise():
+        with closing(ledger.open_db()) as db:
+            ready, stop = asyncio.Event(), asyncio.Event()
+            started, release, returned = threading.Event(), threading.Event(), threading.Event()
+            alarms = []
+
+            def slow(frame):
+                started.set()
+                release.wait(2)
+                returned.set()
+                return team.select(frame)
+
+            task = asyncio.create_task(team.listen(
+                db, ready, stop, lambda: 10, lambda: True, lambda: 200, alarms.append, slow))
+            try:
+                await asyncio.wait_for(ready.wait(), 1)
+                ticket = ledger.notice(db, "desk", "denial", "5" * 32, 10)
+                await wait_until(started.is_set)
+                stop.set()
+                done, _ = await asyncio.wait({task}, timeout=0.5)
+                assert task in done, "Shutdown still needs an extra wake event."
+                assert not returned.is_set()
+                before = ledger.feed(db, ticket)
+                assert before[-1][3] == "ASSIGNED"
+                release.set()
+                await wait_until(returned.is_set)
+                await asyncio.sleep(0)
+                assert ledger.feed(db, ticket) == before and not alarms
+            finally:
+                release.set()
+                stop.set()
+                db.wake.set()
+                await asyncio.wait_for(task, 1)
+
+    asyncio.run(exercise())
