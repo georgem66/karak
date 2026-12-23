@@ -29,3 +29,28 @@ def respond(db: log.DB, ticket: int, now: int, grant: crew.Grant | None,
             and alerts.notified(db, ticket, "OPEN")):
         phase = crew.seal(db, ticket, now)
     return phase
+
+
+from sguard import verify as audit
+
+
+def follow(db: log.DB, ticket: int, now: int, fresh: bool, probe: Callable,
+           dispatch: Callable[[str], None] | None = None) -> str:
+    phase = audit.patrol(db, ticket, now, fresh)
+    if phase != "VERIFY":
+        return phase
+    row = log.case(db, ticket)
+    rev = row["rev"]
+    last = db.execute("SELECT max(ts) FROM facts WHERE ticket=? AND actor='monitor'",
+                      (ticket,)).fetchone()[0]
+    if last is None or now - last >= 5:
+        audit.sample(db, ticket, rev, now, probe)
+    for role in audit.assignments(db, ticket):
+        if role == "stability" and now - row["sealed"] < 60:
+            continue
+        if dispatch:
+            dispatch(role)
+        phase = audit.review(db, ticket, rev, now, role)
+        if phase != "VERIFY":
+            break
+    return phase
