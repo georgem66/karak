@@ -62,7 +62,7 @@ def step(db: log.DB, now: int, grants: dict, fresh: bool, probe: Callable,
 
 import asyncio
 import sqlite3
-from sguard import response
+from sguard import leader, response
 from sguard.supervisor import Supervisor
 
 
@@ -84,12 +84,20 @@ async def listen(db: log.DB, ready: asyncio.Event, stop: asyncio.Event,
             if not reserve(db, ticket, role, now):
                 return
 
+            term = db.local_term
+
             def deliver(choice):
                 if stop.is_set():
                     return
                 try:
-                    _record(db, ticket, role, choice, clock())
-                except (LookupError, PermissionError, ValueError, sqlite3.Error):
+                    if choice is None:
+                        raise ValueError("no reply")
+                    at = clock()
+                    leader.check(db, term, at)
+                    _record(db, ticket, role, choice, at)
+                except PermissionError:
+                    alarm("ADVISORY_STALE")
+                except (LookupError, ValueError, sqlite3.Error):
                     worker.failed = True
                     alarm("ADVISORY_FAILED")
                 finally:
