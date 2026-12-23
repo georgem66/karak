@@ -84,3 +84,18 @@ def tick(db: log.DB, now: int, grants: dict, fresh: bool,
             alarm("STEP_FAILED")
             states[ticket] = "UNKNOWN"
     return states
+
+
+import asyncio
+
+
+async def serve(wake: asyncio.Event, stopped: asyncio.Event, step: Callable) -> None:
+    while not stopped.is_set():
+        wake.clear()
+        step()
+        if stopped.is_set():
+            break
+        try:
+            await asyncio.wait_for(wake.wait(), timeout=5)
+        except TimeoutError:
+            continue
