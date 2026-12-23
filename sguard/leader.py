@@ -130,3 +130,26 @@ def ready(db: log.DB, ticket: int, now: int, proof: Release) -> bool:
             and crew.setting(db) == (0, proof.revision)
             and not edge.permit(edge.Call("reader", "POST", "/export"))
             and edge.permit(edge.Call("reader", "GET", "/summary")))
+
+
+def close(db: log.DB, term: Term, ticket: int, now: int,
+          proof: Release, fresh: bool) -> bool:
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        check(db, term, now)
+        if fresh is not True or not ready(db, ticket, now, proof):
+            return False
+        if db.execute("SELECT 1 FROM alerts JOIN facts USING(seq) "
+                      "WHERE ticket=? AND state<>'ACK'", (ticket,)).fetchone():
+            return False
+        if db.execute("SELECT 1 FROM cases WHERE point='reports' AND tag='export' AND id>?",
+                      (ticket,)).fetchone():
+            return False
+        if not crew.complete(db, ticket):
+            return False
+        db.execute("CREATE TABLE IF NOT EXISTS closures(ticket INTEGER PRIMARY KEY, "
+                   "epoch INTEGER,rev INTEGER,owner TEXT,approved INTEGER)")
+        db.execute("INSERT INTO closures VALUES(?,?,?,?,?)",
+                   (ticket, term.epoch, proof.revision, proof.by, proof.at))
+        crew.move(db, ticket, "WATCH", "CLOSED", "leader", "CLOSED", now, page=True)
+        return True
