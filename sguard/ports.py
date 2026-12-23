@@ -66,3 +66,19 @@ def publish(db: ledger.DB, approval: Binding | None, actual: Binding,
     except (ValueError, sqlite3.Error):
         alarm("PORT_CONTROL_GAP")
     return "HOLD"
+
+
+def report_change(db: ledger.DB, required: dict, host: dict | None, edge: dict | None,
+                  ids: dict, now: int, alarm: Callable) -> dict:
+    issues = differences(required, host, edge)
+    if set(ids) != set(issues) or len(set(ids.values())) != len(ids):
+        alarm("PORT_CONTROL_GAP")
+        raise ValueError("unbound observation")
+    for alias, issue in issues.items():
+        tag = "gap" if issue in {"MISSING", "UNKNOWN", "FEED_GAP"} else "signal"
+        try:
+            ledger.notice(db, "uplink", tag, ids[alias], now)
+        except (ValueError, sqlite3.Error):
+            alarm("PORT_CONTROL_GAP")
+            raise
+    return issues
