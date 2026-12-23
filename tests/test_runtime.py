@@ -21,3 +21,18 @@ def test_respond() -> None:
         acknowledge(db)
         assert runtime.respond(db, ticket, 15, None) == "VERIFY"
         assert crew.setting(db) == (0, 3)
+
+
+def test_follow() -> None:
+    with closing(log.open_db()) as db:
+        crew.baseline(db)
+        ticket = attempt(db)
+        assert runtime.follow(db, ticket, 11, True, pytest.fail) == "OPEN"
+        acknowledge(db)
+        runtime.respond(db, ticket, 15, None)
+        later = []
+        for ts in range(15, 75, 10):
+            assert runtime.follow(db, ticket, ts, True, lambda: 200, later.append) == "VERIFY"
+        assert later == ["integrity", "prevention"]
+        assert runtime.follow(db, ticket, 75, True, lambda: 200) == "WATCH"
+        assert runtime.follow(db, ticket, 76, False, pytest.fail) == "OPERATOR"
