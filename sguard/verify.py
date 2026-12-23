@@ -54,3 +54,15 @@ def sample(db: log.DB, ticket: int, rev: int, now: int, probe: Callable[[], int]
         if last is not None and now <= last:
             raise ValueError("duplicate sample")
         log.record(db, ticket, now, "monitor", "HEALTH_OK" if ok else "HEALTH_FAIL")
+
+
+def stability(db: log.DB, ticket: int, rev: int, now: int) -> bool:
+    start = window(db, ticket, rev, now)
+    rows = db.execute("SELECT ts,code FROM facts WHERE ticket=? AND actor='monitor' "
+                      "ORDER BY seq", (ticket,)).fetchall()
+    if not rows or any(r[1] != "HEALTH_OK" for r in rows):
+        return False
+    times = [r[0] for r in rows]
+    return (times[-1] - times[0] >= 60 and 0 <= times[0] - start <= 10
+            and 0 <= now - times[-1] <= 10
+            and all(0 < b - a <= 10 for a, b in zip(times, times[1:])))
