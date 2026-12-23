@@ -36,3 +36,27 @@ def test_follow() -> None:
         assert later == ["integrity", "prevention"]
         assert runtime.follow(db, ticket, 75, True, lambda: 200) == "WATCH"
         assert runtime.follow(db, ticket, 76, False, pytest.fail) == "OPERATOR"
+
+
+def test_tick() -> None:
+    with closing(log.open_db()) as db:
+        crew.baseline(db)
+        notices = []
+        assert runtime.tick(db, 0, {}, True, pytest.fail, notices.append) == {}
+        gap = log.notice(db, "desk", "gap", "f" * 32, 5)
+        seen = []
+        assert runtime.tick(db, 5, {}, True, pytest.fail, notices.append,
+                            lambda key, at: seen.append) == {gap: "OPERATOR"}
+        assert seen == ["leader", "triage", "watch"]
+        ticket = attempt(db, 10, db.local_term)
+        assert runtime.tick(db, 11, {}, True, pytest.fail, notices.append) == {ticket: "APPLIED"}
+        assert runtime.tick(db, 131, {}, True, pytest.fail, notices.append) == {ticket: "OPERATOR"}
+        assert notices == ["RESPONSE_LATE"]
+    with closing(log.open_db()) as db:
+        from test_response import held
+        ticket = held(db, True)
+        notices = []
+        grants = {ticket: crew.Grant(ticket, 2, 200)}
+        status = runtime.tick(db, 131, grants, True, pytest.fail, notices.append, pytest.fail)
+        assert status == {ticket: "OPERATOR"}
+        assert notices == ["RESPONSE_LATE"] and crew.setting(db) == (1, 2)
