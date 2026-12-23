@@ -81,3 +81,33 @@ def test_step() -> None:
         assert log.case(db, 1)["phase"] == "CLOSED"
         assert log.case(db, again)["phase"] == "APPLIED"
         assert not any(r[-1] == "PASS" for r in log.feed(db, again))
+
+
+def test_listen() -> None:
+    import asyncio
+
+    async def exercise() -> None:
+        with closing(log.open_db()) as db:
+            crew.baseline(db)
+            stopped, ready, notified = asyncio.Event(), asyncio.Event(), asyncio.Event()
+            roles = []
+            def local(frame: dict) -> str:
+                roles.append(frame["role"])
+                notified.set()
+                return team.select(frame)
+            listener = asyncio.create_task(team.listen(db, ready, stopped, lambda: 10,
+                                                       lambda: True, lambda: 200, pytest.fail, local))
+            try:
+                await asyncio.wait_for(ready.wait(), 1)
+                assert not roles
+                assert edge.protect(db, edge.Call(None, "POST", "/export"), 10,
+                                    pytest.fail, pytest.fail) == 403
+                await asyncio.wait_for(notified.wait(), 1)
+                assert roles[0] == "leader" and roles.count("leader") == 1
+                assert log.case(db, 1)["phase"] == "APPLIED"
+                assert not listener.done()
+            finally:
+                stopped.set()
+                db.wake.set()
+                await asyncio.wait_for(listener, 1)
+    asyncio.run(exercise())
