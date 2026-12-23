@@ -1,0 +1,23 @@
+from contextlib import closing
+
+import pytest
+
+from sguard import ledger as log
+from sguard import response as crew
+from sguard import runtime
+from test_response import acknowledge, attempt
+
+
+def test_respond() -> None:
+    with closing(log.open_db()) as db:
+        crew.baseline(db)
+        with db:
+            db.execute("UPDATE config SET enabled=1,rev=2 WHERE feature='export'")
+        ticket = attempt(db)
+        seen = []
+        assert runtime.respond(db, ticket, 11, None, seen.append) == "HELD"
+        assert seen == ["leader", "triage", "watch", "control", "repair"]
+        assert runtime.respond(db, ticket, 12, crew.Grant(ticket, 2, 20)) == "APPLIED"
+        acknowledge(db)
+        assert runtime.respond(db, ticket, 15, None) == "VERIFY"
+        assert crew.setting(db) == (0, 3)
