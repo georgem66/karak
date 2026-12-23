@@ -43,3 +43,22 @@ def restored(trial: Trial) -> str:
         return "HOLD"
     checks = (trial.integrity, trial.clean, trial.permitted, trial.business)
     return "REVIEW" if all(v is True for v in checks) else "HOLD"
+
+
+from sguard.verify import ROLES
+
+
+def reconnect(trial: Trial, revision: int, votes: tuple, worker: str, fresh: bool) -> str:
+    if fresh is not True or restored(trial) != "REVIEW" or len(votes) != len(ROLES):
+        return "HOLD"
+    if type(revision) is not int or revision <= 0 or not worker:
+        return "HOLD"
+    if {role for role, _, _, _ in votes} != set(ROLES):
+        return "HOLD"
+    identities = {who for _, who, _, _ in votes}
+    if len(identities) != len(ROLES) or worker in identities:
+        return "HOLD"
+    if not all(type(who) is str and who.strip() and type(rev) is int
+               and rev == revision and passed is True for _, who, rev, passed in votes):
+        return "HOLD"
+    return "OWNER_REVIEW"
