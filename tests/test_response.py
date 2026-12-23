@@ -55,3 +55,43 @@ def test_baseline() -> None:
             db.execute("UPDATE config SET enabled=1, rev=2 WHERE feature='export'")
         crew.baseline(db)
         assert crew.service_allows(db, "export")
+
+
+def held(db: log.DB, drift: bool) -> int:
+    crew.baseline(db)
+    if drift:
+        with db:
+            db.execute("UPDATE config SET enabled=1,rev=2 WHERE feature='export'")
+    ticket = attempt(db)
+    crew.scope(db, ticket, 11)
+    crew.contain(db, ticket, 12)
+    return ticket
+
+
+def test_repair() -> None:
+    with closing(log.open_db()) as db:
+        ticket = held(db, True)
+        for grant in (None, crew.Grant(ticket, 1, 20), crew.Grant(ticket, 2, 13),
+                      crew.Grant(ticket, 2, float("nan")),
+                      crew.Grant(ticket + 1, 2, 20)):
+            with pytest.raises(PermissionError):
+                crew.repair(db, ticket, 13, grant)
+            assert crew.setting(db) == (1, 2)
+        with pytest.raises(ValueError):
+            crew.repair(db, ticket, 131, crew.Grant(ticket, 2, 200))
+        assert crew.setting(db) == (1, 2)
+        grant = crew.Grant(ticket, 2, 20)
+        assert crew.repair(db, ticket, 13, grant) == "APPLIED"
+        assert crew.setting(db) == (0, 3)
+        with pytest.raises(ValueError):
+            crew.repair(db, ticket, 14, grant)
+    with closing(log.open_db()) as db:
+        assert crew.repair(db, held(db, False), 13, None) == "APPLIED"
+        assert crew.setting(db) == (0, 1)
+        assert log.feed(db, 1)[-1][-1] == "NO_CHANGE"
+    with closing(log.open_db()) as db:
+        ticket = held(db, True)
+        log.notice(db, "reports", "export", "f" * 32, 13)
+        with pytest.raises(ValueError, match="newer event"):
+            crew.repair(db, ticket, 13, crew.Grant(ticket, 2, 20))
+        assert crew.setting(db) == (1, 2)
