@@ -1,6 +1,6 @@
 from dataclasses import replace
 
-from sguard import assurance as a
+from karak import assurance as a
 
 
 def results() -> tuple[a.Finding, ...]:
@@ -30,7 +30,7 @@ def test_triage() -> None:
 
 def test_admission() -> None:
     from contextlib import closing
-    from sguard import ledger, team
+    from karak import ledger, team
     queue, alarms, calls = [], [], []
     with closing(ledger.open_db()) as db:
         def check(rows, state, event):

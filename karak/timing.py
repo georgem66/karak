@@ -1,5 +1,5 @@
 from math import ceil
-from sguard.watch import Trace, response_gate
+from karak.watch import Trace, response_gate
 
 
 def measure(profiles: dict, seen: set[str], evidence: set[str]) -> dict:

@@ -2,8 +2,8 @@ from contextlib import closing
 
 import pytest
 
-from sguard import ledger as log
-from sguard import sensors
+from karak import ledger as log
+from karak import sensors
 
 
 def test_observe() -> None:

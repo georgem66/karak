@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from sguard import leader
-from sguard import ledger as log
+from karak import leader
+from karak import ledger as log
 
 
 def test_claim(tmp_path: Path) -> None:
@@ -66,7 +66,7 @@ def test_declare() -> None:
 
 def reviewed(db: log.DB) -> int:
     from test_verify import sealed, health
-    from sguard import verify
+    from karak import verify
     ticket = sealed(db)
     health(db, ticket)
     for role in verify.ROLES:
@@ -92,7 +92,7 @@ def test_ready() -> None:
 
 def test_close() -> None:
     from test_response import acknowledge
-    from sguard import edge
+    from karak import edge
     with closing(log.open_db()) as db:
         ticket = reviewed(db)
         proof = leader.Release(ticket, 3, 76, "service-owner", "NO_LOSS")

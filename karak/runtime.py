@@ -1,6 +1,6 @@
 from collections.abc import Callable
-from sguard import alerts, response as crew
-from sguard import ledger as log
+from karak import alerts, response as crew
+from karak import ledger as log
 
 
 def respond(db: log.DB, ticket: int, now: int, grant: crew.Grant | None,
@@ -31,7 +31,7 @@ def respond(db: log.DB, ticket: int, now: int, grant: crew.Grant | None,
     return phase
 
 
-from sguard import verify as audit
+from karak import verify as audit
 
 
 def follow(db: log.DB, ticket: int, now: int, fresh: bool, probe: Callable,
@@ -57,7 +57,7 @@ def follow(db: log.DB, ticket: int, now: int, fresh: bool, probe: Callable,
 
 
 import sqlite3
-from sguard import leader
+from karak import leader
 
 
 class Deferred(Exception):
@@ -108,7 +108,7 @@ async def serve(wake: asyncio.Event, stopped: asyncio.Event, step: Callable) -> 
                 task.cancel()
 
 
-from sguard import sensors
+from karak import sensors
 
 
 def supervise(db: log.DB, required: dict, beats: dict, proofs: dict,

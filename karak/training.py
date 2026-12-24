@@ -1,8 +1,8 @@
 from collections import Counter
 
-from sguard import ledger as log
-from sguard.research import REQUESTS
-from sguard.verify import ROLES
+from karak import ledger as log
+from karak.research import REQUESTS
+from karak.verify import ROLES
 
 
 def grade(db: log.DB, ticket: int) -> bool:
@@ -27,7 +27,7 @@ def grade(db: log.DB, ticket: int) -> bool:
     return Counter(r[1] for r in second if r[2] == "PASS") == Counter(ROLES)
 
 
-from sguard import alerts, edge, leader, response, team
+from karak import alerts, edge, leader, response, team
 from contextlib import closing
 
 

@@ -2,9 +2,9 @@ from contextlib import closing
 
 import pytest
 
-from sguard import ledger
-from sguard.adapters import host
-from sguard.site import approvals
+from karak import ledger
+from karak.adapters import host
+from karak.site import approvals
 
 OWNER = "owner.andile"
 APPROVERS = frozenset({OWNER})

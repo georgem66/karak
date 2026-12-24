@@ -1,4 +1,4 @@
-from sguard import ledger
+from karak import ledger
 
 
 def consume(db: ledger.DB, org: str, subject: str, purpose: str,

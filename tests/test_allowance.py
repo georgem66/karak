@@ -1,6 +1,6 @@
 from contextlib import closing
 
-from sguard import allowance as limit, ledger
+from karak import allowance as limit, ledger
 
 
 def test_consume(tmp_path) -> None:
@@ -16,7 +16,7 @@ def test_consume(tmp_path) -> None:
 
 
 def test_read_allowed() -> None:
-    from sguard import team
+    from karak import team
     effects, alarms = [], []
     with closing(ledger.open_db()) as db:
         def ask(allowed: bool, count: int, event: str) -> bool:

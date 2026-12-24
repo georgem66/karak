@@ -2,7 +2,7 @@ from dataclasses import asdict
 
 import pytest
 
-from sguard import timing, watch
+from karak import timing, watch
 
 
 def series(route="web:reports"):

@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from sguard import alerts, bridge, incident, leader, ledger, mandate
+from karak import alerts, bridge, incident, leader, ledger, mandate
 
 MARKER = "lab-credential-MARKER-7f3a"
 

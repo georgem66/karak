@@ -18,7 +18,7 @@ import sqlite3
 from collections.abc import Callable
 from uuid import uuid4
 
-from sguard import ledger as log
+from karak import ledger as log
 
 
 def protect(db: log.DB, req: Call, now: int, summary: Callable[[], None],
@@ -37,7 +37,7 @@ def protect(db: log.DB, req: Call, now: int, summary: Callable[[], None],
 import time
 
 
-from sguard import boundary
+from karak import boundary
 
 
 def wsgi(db: log.DB, summary: Callable[[], None], alarm: Callable[[str], None]) -> Callable:

@@ -45,7 +45,7 @@ def restored(trial: Trial) -> str:
     return "REVIEW" if all(v is True for v in checks) else "HOLD"
 
 
-from sguard.verify import ROLES
+from karak.verify import ROLES
 
 
 def reconnect(trial: Trial, revision: int, votes: tuple, worker: str, fresh: bool) -> str:

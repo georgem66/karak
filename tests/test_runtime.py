@@ -2,9 +2,9 @@ from contextlib import closing
 
 import pytest
 
-from sguard import ledger as log
-from sguard import response as crew
-from sguard import runtime
+from karak import ledger as log
+from karak import response as crew
+from karak import runtime
 from test_response import acknowledge, attempt
 
 
@@ -82,7 +82,7 @@ def test_serve() -> None:
 
 
 def test_drill() -> None:
-    from sguard import drill
+    from karak import drill
     assert drill.run() == {
         "denied": 403, "effects": 0, "revision": 3, "receipts": 12,
         "reviews": ["integrity", "prevention", "stability"], "phase": "CLOSED",

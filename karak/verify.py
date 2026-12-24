@@ -1,4 +1,4 @@
-from sguard import ledger as log
+from karak import ledger as log
 
 ROLES = ("integrity", "prevention", "stability")
 
@@ -11,7 +11,7 @@ def window(db: log.DB, ticket: int, rev: int, now: int) -> int:
     return row["sealed"]
 
 
-from sguard import response as crew
+from karak import response as crew
 
 
 def integrity(db: log.DB, ticket: int, rev: int, now: int) -> bool:
@@ -22,7 +22,7 @@ def integrity(db: log.DB, ticket: int, rev: int, now: int) -> bool:
 
 
 from contextlib import closing
-from sguard import edge
+from karak import edge
 
 
 def prevention(db: log.DB, ticket: int, rev: int, now: int) -> bool:

@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from sguard import ledger, mandate, watch
+from karak import ledger, mandate, watch
 
 
 PROFILE = frozenset({("START", "agent"), ("agent", "agent"),
@@ -17,7 +17,7 @@ def request(db: ledger.DB, op: mandate.Operation, grant: mandate.Permit, now: in
 
 
 import asyncio
-from sguard import team
+from karak import team
 
 
 async def first_signal(db: ledger.DB, effect: Callable, alarm: Callable) -> tuple:

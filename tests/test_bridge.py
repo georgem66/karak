@@ -2,8 +2,8 @@ from contextlib import closing
 
 import pytest
 
-from sguard import bridge
-from sguard import ledger as log
+from karak import bridge
+from karak import ledger as log
 from test_response import attempt
 from test_verify import sealed
 
@@ -83,7 +83,7 @@ def test_stdio(tmp_path) -> None:
         ticket = attempt(db)
     async def run() -> None:
         spec = StdioServerParameters(command=sys.executable, args=[
-            "-B", "-m", "sguard.bridge", str(path), str(ticket), "triage"])
+            "-B", "-m", "karak.bridge", str(path), str(ticket), "triage"])
         async with stdio_client(spec) as (read, write):
             async with ClientSession(read, write) as client:
                 await client.initialize()

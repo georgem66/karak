@@ -5,8 +5,8 @@ from dataclasses import replace
 
 import pytest
 
-from sguard import incident, leader, ledger, mandate, team
-from sguard.supervisor import Supervisor
+from karak import incident, leader, ledger, mandate, team
+from karak.supervisor import Supervisor
 
 
 async def wait_until(condition):

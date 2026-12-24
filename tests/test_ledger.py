@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from sguard import ledger as log
+from karak import ledger as log
 
 
 def test_journal(tmp_path: Path) -> None:

@@ -2,14 +2,14 @@ from contextlib import closing
 
 import pytest
 
-from sguard import ledger as log
-from sguard import leader, team, training
+from karak import ledger as log
+from karak import leader, team, training
 from test_response import acknowledge, attempt
 
 
 def test_grade() -> None:
     with closing(log.open_db()) as db:
-        from sguard import response as crew
+        from karak import response as crew
         crew.baseline(db)
         ticket = attempt(db)
         assert not training.grade(db, ticket)
@@ -27,7 +27,7 @@ def test_grade() -> None:
 
 
 def test_outages() -> None:
-    from sguard.research import REQUESTS
+    from karak.research import REQUESTS
     for role in REQUESTS:
         result = training.outage(role)
         assert result["phase"] == "OPERATOR" and result["alarms"] == ["ADVISORY_FAILED"]

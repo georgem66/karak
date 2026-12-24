@@ -1,5 +1,5 @@
 import pytest
-from sguard import fleet
+from karak import fleet
 
 
 def test_inventory() -> None:

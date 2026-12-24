@@ -51,7 +51,7 @@ def differences(required: dict, host: dict | None, edge: dict | None) -> dict:
 
 from collections.abc import Callable
 import sqlite3
-from sguard import ledger
+from karak import ledger
 
 
 def publish(db: ledger.DB, approval: Binding | None, actual: Binding,

@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from sguard import ledger as log
+from karak import ledger as log
 
 
 @dataclass(frozen=True)
@@ -97,9 +97,9 @@ def declare(db: log.DB, term: Term, ticket: int, now: int) -> bool:
         return True
 
 
-from sguard import alerts, edge
-from sguard import response as crew
-from sguard.verify import ROLES
+from karak import alerts, edge
+from karak import response as crew
+from karak.verify import ROLES
 
 
 @dataclass(frozen=True)

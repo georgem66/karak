@@ -2,8 +2,8 @@ from contextlib import closing
 
 import pytest
 
-from sguard import edge
-from sguard import ledger as log
+from karak import edge
+from karak import ledger as log
 
 
 def test_permit() -> None:
@@ -45,7 +45,7 @@ def test_wsgi() -> None:
 
 
 def test_status_guard(monkeypatch: pytest.MonkeyPatch) -> None:
-    from sguard import boundary
+    from karak import boundary
     env = {"REQUEST_METHOD": "GET", "PATH_INFO": "/summary", "guard.actor": "reader"}
     results = []
     with closing(log.open_db()) as db:

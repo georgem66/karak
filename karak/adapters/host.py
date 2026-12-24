@@ -5,8 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from sguard import ledger as log
-from sguard.site import approvals
+from karak import ledger as log
+from karak.site import approvals
 
 SITE = "pilot"
 REVISION = 1

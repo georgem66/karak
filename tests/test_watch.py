@@ -1,6 +1,6 @@
 from contextlib import closing
 
-from sguard import ledger, watch
+from karak import ledger, watch
 
 
 def test_unusual() -> None:

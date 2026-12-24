@@ -4,7 +4,7 @@ def unusual(previous: str, action: str, profile: frozenset[tuple[str, str]]) -> 
 
 import sqlite3
 from collections.abc import Callable
-from sguard import ledger
+from karak import ledger
 
 
 def intercept(db: ledger.DB, key: tuple[str, str], action: str, allowed: bool,
@@ -36,7 +36,7 @@ def intercept(db: ledger.DB, key: tuple[str, str], action: str, allowed: bool,
     return "ALLOW"
 
 
-from sguard import team
+from karak import team
 
 
 def challenge(db: ledger.DB, worker: Callable) -> tuple[list, list, int]:

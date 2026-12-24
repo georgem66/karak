@@ -1,6 +1,6 @@
-from sguard import ledger as log
-from sguard.research import REQUESTS
-from sguard.verify import ROLES, assignments
+from karak import ledger as log
+from karak.research import REQUESTS
+from karak.verify import ROLES, assignments
 
 ACTIVE = {"leader": {"OPEN", "SCOPED", "HELD", "APPLIED"},
           "triage": {"OPEN", "SCOPED"}, "control": {"SCOPED", "HELD"},
@@ -23,7 +23,7 @@ def brief(db: log.DB, ticket: int, role: str, model: dict) -> dict:
                 suggestion=hint if hint in REQUESTS[role] else "ABSTAIN")
 
 
-from sguard import alerts
+from karak import alerts
 
 
 def answer(db: log.DB, ticket: int, code: str) -> str:
@@ -83,7 +83,7 @@ from mcp.server.lowlevel import Server
 
 def server(db: log.DB, ticket: int, role: str, model: dict) -> Server:
     ctx = brief(db, ticket, role, model)
-    app = Server("guard-swarm")
+    app = Server("karak")
     base = {"type": "object", "additionalProperties": False}
 
     @app.list_tools()

@@ -2,8 +2,8 @@ from contextlib import closing
 
 import pytest
 
-from sguard import ledger
-from sguard.site import approvals
+from karak import ledger
+from karak.site import approvals
 
 SITE = "lab"
 ACTION = "reports.export"

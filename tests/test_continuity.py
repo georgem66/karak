@@ -1,6 +1,6 @@
 from dataclasses import replace
 
-from sguard import continuity as c
+from karak import continuity as c
 
 
 def test_isolation() -> None:

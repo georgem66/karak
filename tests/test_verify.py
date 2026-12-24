@@ -3,9 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from sguard import ledger as log
-from sguard import response as crew
-from sguard import verify as audit
+from karak import ledger as log
+from karak import response as crew
+from karak import verify as audit
 from test_response import acknowledge, attempt, held
 
 
@@ -40,7 +40,7 @@ def test_integrity() -> None:
 
 
 def test_prevention(monkeypatch: pytest.MonkeyPatch) -> None:
-    from sguard import edge
+    from karak import edge
     with closing(log.open_db()) as db:
         ticket = sealed(db)
         assert audit.prevention(db, ticket, 3, 20)
@@ -132,7 +132,7 @@ def test_assignments() -> None:
         assert audit.assignments(db, ticket) == audit.ROLES
         audit.review(db, ticket, 3, 16, "integrity")
         assert audit.assignments(db, ticket) == ("prevention", "stability")
-        from sguard import leader
+        from karak import leader
         newer = attempt(db, 17, leader.Term("primary", 1))
         assert audit.assignments(db, newer) == audit.assignments(db, ticket) == ()
         with pytest.raises(ValueError):

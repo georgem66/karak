@@ -34,7 +34,7 @@ def triage(applicability: str, active_exploitation: bool, fresh: bool) -> tuple[
 
 import sqlite3
 from collections.abc import Callable
-from sguard import ledger
+from karak import ledger
 
 
 def admission(db: ledger.DB, event: str, revision: str, build: str, reports: tuple[Finding, ...],

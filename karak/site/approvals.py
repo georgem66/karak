@@ -4,7 +4,7 @@ import re
 import sqlite3
 from collections.abc import Callable
 
-from sguard import ledger as log
+from karak import ledger as log
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS approvals(

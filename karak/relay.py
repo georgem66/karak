@@ -1,5 +1,5 @@
-from sguard import boundary
-from sguard import ledger as log
+from karak import boundary
+from karak import ledger as log
 
 
 def envelope(peer: str, dest: str, data: dict) -> str:
@@ -89,7 +89,7 @@ def listener(ctx: ssl.SSLContext, dest: str, path: Path) -> HTTPServer:
 
 
 import httpx
-from sguard import alerts
+from karak import alerts
 
 
 def send_local(port: int, ctx: ssl.SSLContext, dest: str, data: dict) -> str:

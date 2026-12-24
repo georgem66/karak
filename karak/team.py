@@ -1,5 +1,5 @@
-from sguard import bridge
-from sguard import ledger as log
+from karak import bridge
+from karak import ledger as log
 
 
 def reserve(db: log.DB, ticket: int, role: str, now: int) -> bool:
@@ -47,7 +47,7 @@ def assign(db: log.DB, model: dict, local: Callable, alarm: Callable) -> Callabl
     return bind
 
 
-from sguard import runtime
+from karak import runtime
 
 
 def select(frame: dict) -> str:
@@ -62,8 +62,8 @@ def step(db: log.DB, now: int, grants: dict, fresh: bool, probe: Callable,
 
 import asyncio
 import sqlite3
-from sguard import leader, response
-from sguard.supervisor import Supervisor
+from karak import leader, response
+from karak.supervisor import Supervisor
 
 
 async def listen(db: log.DB, ready: asyncio.Event, stop: asyncio.Event,

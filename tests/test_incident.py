@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from sguard import incident, ledger, mandate
+from karak import incident, ledger, mandate
 
 
 def operation(job="root7", principal="agent"):

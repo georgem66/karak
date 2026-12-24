@@ -1,4 +1,4 @@
-from sguard import ledger as log
+from karak import ledger as log
 
 
 def move(db: log.DB, ticket: int, start: str, end: str, actor: str,
@@ -21,7 +21,7 @@ def scope(db: log.DB, ticket: int, now: int) -> str:
         return move(db, ticket, "OPEN", "SCOPED", "triage", "EXPORT_RULE", now)
 
 
-from sguard import edge
+from karak import edge
 
 
 def contain(db: log.DB, ticket: int, now: int) -> str:
@@ -88,7 +88,7 @@ def repair(db: log.DB, ticket: int, now: int, grant: Grant | None) -> str:
                     "EXPORT_OFF" if enabled else "NO_CHANGE", now)
 
 
-from sguard import alerts
+from karak import alerts
 
 
 def complete(db: log.DB, ticket: int) -> bool:

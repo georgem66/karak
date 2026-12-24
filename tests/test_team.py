@@ -3,9 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from sguard import bridge, edge, leader, team
-from sguard import ledger as log
-from sguard import response as crew
+from karak import bridge, edge, leader, team
+from karak import ledger as log
+from karak import response as crew
 from test_response import acknowledge, attempt, admit
 
 

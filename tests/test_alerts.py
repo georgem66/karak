@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from sguard import alerts
-from sguard import ledger as log
+from karak import alerts
+from karak import ledger as log
 
 
 def test_deliver(tmp_path: Path) -> None:

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from sguard import relay
+from karak import relay
 
 
 MESSAGE = dict(id="lab:1:soc", ticket=1, point="reports", tag="export", code="NOTICE", at=10)
@@ -98,7 +98,7 @@ def test_fanout(tmp_path: Path) -> None:
     import sqlite3
     from contextlib import ExitStack, closing
     from threading import Thread
-    from sguard import alerts, edge, ledger
+    from karak import alerts, edge, ledger
     certificates(tmp_path)
     site, client = relay.contexts(tmp_path)
     ports = {}

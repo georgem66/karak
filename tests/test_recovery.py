@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from sguard import incident, leader, ledger, mandate, team
+from karak import incident, leader, ledger, mandate, team
 
 
 def test_restore_preserves_the_hold_and_unfinished_assignment(tmp_path):

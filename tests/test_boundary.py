@@ -1,6 +1,6 @@
 import pytest
 
-from sguard import boundary
+from karak import boundary
 
 
 def test_clean() -> None:

@@ -1,4 +1,4 @@
-from sguard import ledger as log
+from karak import ledger as log
 
 
 def observe(db: log.DB, port: str, row: dict, event: str, now: int) -> int:

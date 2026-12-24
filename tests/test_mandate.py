@@ -1,6 +1,6 @@
 from dataclasses import replace
 
-from sguard import mandate as m
+from karak import mandate as m
 
 
 def test_permitted() -> None:
@@ -18,7 +18,7 @@ def test_permitted() -> None:
 
 def test_dispatch() -> None:
     from contextlib import closing
-    from sguard import ledger, team
+    from karak import ledger, team
     revoked, effects, alarms, calls = set(), [], [], []
     def local(frame: dict) -> str:
         calls.append(frame["role"])
@@ -41,7 +41,7 @@ def test_dispatch() -> None:
 
 def test_leader_request() -> None:
     from contextlib import closing
-    from sguard import ledger
+    from karak import ledger
     normal = m.Operation("a", "case9", "leader", "read", "summary", "desk", "review", 10)
     with closing(ledger.open_db()) as db:
         effects, alarms = [], []

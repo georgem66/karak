@@ -1,6 +1,6 @@
 import re
 
-from sguard import ledger as log
+from karak import ledger as log
 
 CODES = {"NOTICE", "OPEN", "CLOSED", "NO_RUNBOOK", "UNPROVEN", "VERIFIED", "VETO", "REOPEN", "LATE"}
 

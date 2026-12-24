@@ -1,6 +1,6 @@
 from dataclasses import replace
 
-from sguard import lessons as lab
+from karak import lessons as lab
 
 
 def test_eligible() -> None:

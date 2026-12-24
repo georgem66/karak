@@ -1,6 +1,6 @@
 import pytest
 
-from sguard import research as lab
+from karak import research as lab
 
 
 def test_card() -> None:

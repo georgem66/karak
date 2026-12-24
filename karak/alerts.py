@@ -1,7 +1,7 @@
 from collections.abc import Callable
 
-from sguard import boundary
-from sguard import ledger as log
+from karak import boundary
+from karak import ledger as log
 
 
 def notified(db: log.DB, ticket: int, code: str = "NOTICE") -> bool:

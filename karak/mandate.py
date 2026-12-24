@@ -37,7 +37,7 @@ def permitted(op: Operation, permit: Permit, now: int, revoked: set[str]) -> boo
 from collections.abc import Callable
 from uuid import uuid4
 import sqlite3
-from sguard import ledger
+from karak import ledger
 
 
 def dispatch(db: ledger.DB, op: Operation, permit: Permit, now: int, revoked: set[str],

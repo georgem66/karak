@@ -2,9 +2,9 @@ from contextlib import closing
 
 import pytest
 
-from sguard import alerts, edge, leader
-from sguard import ledger as log
-from sguard import response as crew
+from karak import alerts, edge, leader
+from karak import ledger as log
+from karak import response as crew
 
 
 def admit(db: log.DB, ticket: int, term: leader.Term, now: int) -> None:

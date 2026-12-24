@@ -1,7 +1,7 @@
 from dataclasses import replace
 from contextlib import closing
 
-from sguard import ledger, ports
+from karak import ledger, ports
 
 
 def endpoint():
@@ -59,7 +59,7 @@ def test_publish() -> None:
 
 
 def test_report_change() -> None:
-    from sguard import team
+    from karak import team
     item = endpoint()
     registry = {"a": item}
     published = {"a": replace(item, audience="public")}
