@@ -15,11 +15,11 @@ APPROVERS = frozenset({OWNER, OPERATOR})
 MARKER = "lab-credential-MARKER-7f3a"
 
 
-def ask(db, req_id="req-1", **kw):
-    values = dict(site=SITE, action=ACTION, revision=REV,
-                  requester=REQUESTER, now=100, expires=200)
-    values.update(kw)
-    return approvals.request(db, req_id, **values)
+def ask(db, req_id: str = "req-1", site: str = SITE, action: str = ACTION,
+        revision: int = REV, requester: str = REQUESTER, now: int = 100,
+        expires: int = 200, **extra):
+    return approvals.request(db, req_id, site, action, revision, requester,
+                             now, expires, **extra)
 
 
 def test_hold_without_an_answer():
