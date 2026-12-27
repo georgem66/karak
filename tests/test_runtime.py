@@ -2,6 +2,7 @@ from contextlib import closing
 
 import pytest
 
+from karak import leader
 from karak import ledger as log
 from karak import response as crew
 from karak import runtime
@@ -48,6 +49,7 @@ def test_tick() -> None:
         assert runtime.tick(db, 5, {}, True, pytest.fail, notices.append,
                             lambda key, at: seen.append) == {gap: "OPERATOR"}
         assert seen == ["leader", "triage", "watch"]
+        assert isinstance(db.local_term, leader.Term)
         ticket = attempt(db, 10, db.local_term)
         assert runtime.tick(db, 11, {}, True, pytest.fail, notices.append) == {ticket: "APPLIED"}
         assert runtime.tick(db, 131, {}, True, pytest.fail, notices.append) == {ticket: "OPERATOR"}

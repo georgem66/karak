@@ -1,6 +1,11 @@
+import asyncio
+import sqlite3
 from collections.abc import Callable
-from karak import alerts, response as crew
+
+from karak import alerts, leader, sensors
 from karak import ledger as log
+from karak import response as crew
+from karak import verify as audit
 
 
 def respond(db: log.DB, ticket: int, now: int, grant: crew.Grant | None,
@@ -31,9 +36,6 @@ def respond(db: log.DB, ticket: int, now: int, grant: crew.Grant | None,
     return phase
 
 
-from karak import verify as audit
-
-
 def follow(db: log.DB, ticket: int, now: int, fresh: bool, probe: Callable,
            dispatch: Callable[[str], None] | None = None) -> str:
     phase = audit.patrol(db, ticket, now, fresh)
@@ -54,10 +56,6 @@ def follow(db: log.DB, ticket: int, now: int, fresh: bool, probe: Callable,
         if phase != "VERIFY":
             break
     return phase
-
-
-import sqlite3
-from karak import leader
 
 
 class Deferred(Exception):
@@ -92,9 +90,6 @@ def tick(db: log.DB, now: int, grants: dict, fresh: bool,
     return states
 
 
-import asyncio
-
-
 async def serve(wake: asyncio.Event, stopped: asyncio.Event, step: Callable) -> None:
     while not stopped.is_set():
         wake.clear()
@@ -106,9 +101,6 @@ async def serve(wake: asyncio.Event, stopped: asyncio.Event, step: Callable) -> 
             _, pending = await asyncio.wait(signals, timeout=5, return_when=asyncio.FIRST_COMPLETED)
             for task in pending:
                 task.cancel()
-
-
-from karak import sensors
 
 
 def supervise(db: log.DB, required: dict, beats: dict, proofs: dict,

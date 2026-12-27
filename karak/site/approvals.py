@@ -6,17 +6,18 @@ from collections.abc import Callable
 
 from karak import ledger as log
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS approvals(
+SCHEMA_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS approvals(
  req_id TEXT PRIMARY KEY, site TEXT NOT NULL, action TEXT NOT NULL,
  revision INTEGER NOT NULL, requester TEXT NOT NULL, expires INTEGER NOT NULL,
- requested_at INTEGER NOT NULL, decision TEXT, approver TEXT, decided_at INTEGER
-);
-CREATE TABLE IF NOT EXISTS approval_log(
+ requested_at INTEGER NOT NULL, decision TEXT, approver TEXT, decided_at INTEGER,
+ consumed_at INTEGER
+)""",
+    """CREATE TABLE IF NOT EXISTS approval_log(
  seq INTEGER PRIMARY KEY, req_id TEXT NOT NULL, ts INTEGER NOT NULL,
  actor TEXT NOT NULL, event TEXT NOT NULL
-);
-"""
+)""",
+)
 
 ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 NAME_RE = re.compile(r"[a-z][a-z0-9_.-]{0,47}")
@@ -26,7 +27,12 @@ BLOCKED_ROLES = {"model", "assistant", "leader", "agent"}
 
 
 def _init(db: log.DB) -> None:
-    db.executescript(SCHEMA)
+    """Initialize schema without implicitly committing an outer transaction."""
+    for stmt in SCHEMA_STATEMENTS:
+        db.execute(stmt)
+    cols = {row[1] for row in db.execute("PRAGMA table_info(approvals)").fetchall()}
+    if "consumed_at" not in cols:
+        db.execute("ALTER TABLE approvals ADD COLUMN consumed_at INTEGER")
 
 
 def _text(pattern: re.Pattern, value: str) -> None:
@@ -46,7 +52,6 @@ def _log(db: log.DB, req_id: str, now: int, actor: str, event: str) -> None:
 
 def request(db: log.DB, req_id: str, site: str, action: str, revision: int,
             requester: str, now: int, expires: int) -> None:
-    _init(db)
     _text(ID_RE, req_id)
     _text(NAME_RE, site)
     _text(ACTION_RE, action)
@@ -57,6 +62,7 @@ def request(db: log.DB, req_id: str, site: str, action: str, revision: int,
         raise ValueError("invalid request")
     with db:
         db.execute("BEGIN IMMEDIATE")
+        _init(db)
         row = db.execute("SELECT site,action,revision,requester,expires,requested_at "
                          "FROM approvals WHERE req_id=?", (req_id,)).fetchone()
         if row is not None:
@@ -70,7 +76,7 @@ def request(db: log.DB, req_id: str, site: str, action: str, revision: int,
 
 
 def _row(db: log.DB, req_id: str) -> sqlite3.Row:
-    row = db.execute("SELECT action,requester,expires,requested_at,decision "
+    row = db.execute("SELECT action,requester,expires,requested_at,decision,site,revision,consumed_at "
                      "FROM approvals WHERE req_id=?", (req_id,)).fetchone()
     if row is None:
         raise LookupError("unknown request")
@@ -78,33 +84,39 @@ def _row(db: log.DB, req_id: str) -> sqlite3.Row:
 
 
 def status(db: log.DB, req_id: str, now: int) -> str:
-    _init(db)
     _text(ID_RE, req_id)
     _clock(now)
+    _init(db)
     row = _row(db, req_id)
-    if row[4] in DECISIONS:
-        return DECISIONS[row[4]]
-    return "EXPIRED" if now >= row[2] else "PENDING"
+    if row[7] is not None:
+        return "CONSUMED"
+    if row[4] == "DENY":
+        return "DENIED"
+    if now >= row[2]:
+        return "EXPIRED"
+    if row[4] == "APPROVE":
+        return "APPROVED"
+    return "PENDING"
 
 
 def decide(db: log.DB, req_id: str, approver: str, decision: str, now: int,
            approvers: frozenset[str] | set[str], alarm: Callable[[str], None]) -> str:
-    _init(db)
     _text(ID_RE, req_id)
     _text(NAME_RE, approver)
     _clock(now)
     if decision not in DECISIONS:
         raise ValueError("invalid decision")
-    if approver.split(".", 1)[0] in BLOCKED_ROLES or approver not in approvers:
+    if re.split(r"[._-]", approver, maxsplit=1)[0] in BLOCKED_ROLES or approver not in approvers:
         raise PermissionError("not an approver")
     with db:
         db.execute("BEGIN IMMEDIATE")
+        _init(db)
         row = _row(db, req_id)
         if approver == row[1]:
             raise PermissionError("requester cannot approve")
         if row[4] is not None:
             raise ValueError("decided already")
-        if now >= row[2]:
+        if now < row[3] or now >= row[2]:
             raise ValueError("expired")
         db.execute("UPDATE approvals SET decision=?,approver=?,decided_at=? "
                    "WHERE req_id=? AND decision IS NULL", (decision, approver, now, req_id))
@@ -114,21 +126,50 @@ def decide(db: log.DB, req_id: str, approver: str, decision: str, now: int,
     return DECISIONS[decision]
 
 
-def allowed(db: log.DB, req_id: str, action: str, now: int) -> bool:
-    _init(db)
+def allowed(db: log.DB, req_id: str, action: str, now: int, *,
+            site: str | None = None, revision: int | None = None) -> bool:
     _text(ID_RE, req_id)
     _clock(now)
+    _init(db)
     row = _row(db, req_id)
-    return row[4] == "APPROVE" and now < row[2] and row[0] == action
+    if site is not None and row[5] != site:
+        return False
+    if revision is not None and row[6] != revision:
+        return False
+    return (row[4] == "APPROVE" and row[7] is None
+            and row[3] <= now < row[2] and row[0] == action)
+
+
+def consume(db: log.DB, req_id: str, action: str, actor: str, now: int, *,
+            site: str | None = None, revision: int | None = None) -> bool:
+    """Atomically verify and consume a single-use approval token."""
+    _text(ID_RE, req_id)
+    _text(NAME_RE, actor)
+    _clock(now)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        _init(db)
+        row = _row(db, req_id)
+        if row[1] != actor:
+            return False
+        if not allowed(db, req_id, action, now, site=site, revision=revision):
+            return False
+        cur = db.execute("UPDATE approvals SET consumed_at=? "
+                         "WHERE req_id=? AND decision='APPROVE' AND consumed_at IS NULL",
+                         (now, req_id))
+        if cur.rowcount != 1:
+            return False
+        _log(db, req_id, now, actor, "CONSUMED")
+        return True
 
 
 def overdue(db: log.DB, now: int, deadline: int) -> int:
-    _init(db)
     _clock(now)
     if type(deadline) is not int or deadline < 0:
         raise ValueError("invalid deadline")
-    return db.execute("SELECT count(*) FROM approvals WHERE decision IS NULL "
-                      "AND ? - requested_at > ?", (now, deadline)).fetchone()[0]
+    _init(db)
+    return int(db.execute("SELECT count(*) FROM approvals WHERE decision IS NULL "
+                          "AND ? - requested_at > ?", (now, deadline)).fetchone()[0])
 
 
 def watch_queue(db: log.DB, now: int, deadline: int,

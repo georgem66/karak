@@ -1,4 +1,5 @@
 from contextlib import closing
+from typing import Any, cast
 
 import pytest
 
@@ -72,7 +73,7 @@ def test_repair() -> None:
     with closing(log.open_db()) as db:
         ticket = held(db, True)
         for grant in (None, crew.Grant(ticket, 1, 20), crew.Grant(ticket, 2, 13),
-                      crew.Grant(ticket, 2, float("nan")),
+                      crew.Grant(ticket, 2, cast(Any, float("nan"))),
                       crew.Grant(ticket + 1, 2, 20)):
             with pytest.raises(PermissionError):
                 crew.repair(db, ticket, 13, grant)

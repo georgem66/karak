@@ -1,10 +1,12 @@
-def unusual(previous: str, action: str, profile: frozenset[tuple[str, str]]) -> bool:
-    return (previous, action) not in profile
-
-
 import sqlite3
 from collections.abc import Callable
-from karak import ledger
+from dataclasses import dataclass
+
+from karak import ledger, team
+
+
+def unusual(previous: str, action: str, profile: frozenset[tuple[str, str]]) -> bool:
+    return (previous, action) not in profile
 
 
 def intercept(db: ledger.DB, key: tuple[str, str], action: str, allowed: bool,
@@ -36,9 +38,6 @@ def intercept(db: ledger.DB, key: tuple[str, str], action: str, allowed: bool,
     return "ALLOW"
 
 
-from karak import team
-
-
 def challenge(db: ledger.DB, worker: Callable) -> tuple[list, list, int]:
     effects, alarms, decisions = [], [], []
     graph = frozenset({("START", "read"), ("read", "read"), ("START", "print")})
@@ -49,9 +48,6 @@ def challenge(db: ledger.DB, worker: Callable) -> tuple[list, list, int]:
         raise RuntimeError("missing wake signal")
     team.step(db, 1, {}, True, lambda: 200, alarms.append, {}, worker)
     return effects, decisions, len(alarms)
-
-
-from dataclasses import dataclass
 
 
 @dataclass(frozen=True)

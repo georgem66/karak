@@ -1,4 +1,7 @@
+from dataclasses import replace
+
 import pytest
+
 from karak import fleet
 
 
@@ -11,9 +14,6 @@ def test_inventory() -> None:
     assert ("cloud", "cloud-01") not in fleet.inventory(scope, {"cloud": "decision-7"})
     with pytest.raises(ValueError):
         fleet.inventory({}, {})
-
-
-from dataclasses import replace
 
 
 def test_evidence() -> None:

@@ -1,4 +1,8 @@
+import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
+
+from karak import ledger
 
 
 @dataclass(frozen=True)
@@ -32,7 +36,7 @@ def matches(expected: Binding | None, actual: Binding) -> bool:
 
 
 def differences(required: dict, host: dict | None, edge: dict | None) -> dict:
-    if any(type(v) is not dict for v in (required, host, edge)):
+    if type(required) is not dict or type(host) is not dict or type(edge) is not dict:
         return {"*": "FEED_GAP"}
     issues = {}
     for alias in sorted(set(required) | set(host) | set(edge)):
@@ -47,11 +51,6 @@ def differences(required: dict, host: dict | None, edge: dict | None) -> dict:
         elif not matches(required[alias], edge[alias]):
             issues[alias] = "ROUTE_DRIFT"
     return issues
-
-
-from collections.abc import Callable
-import sqlite3
-from karak import ledger
 
 
 def publish(db: ledger.DB, approval: Binding | None, actual: Binding,
@@ -74,11 +73,17 @@ def report_change(db: ledger.DB, required: dict, host: dict | None, edge: dict |
     if set(ids) != set(issues) or len(set(ids.values())) != len(ids):
         alarm("PORT_CONTROL_GAP")
         raise ValueError("unbound observation")
-    for alias, issue in issues.items():
-        tag = "gap" if issue in {"MISSING", "UNKNOWN", "FEED_GAP"} else "signal"
-        try:
-            ledger.notice(db, "uplink", tag, ids[alias], now)
-        except (ValueError, sqlite3.Error):
-            alarm("PORT_CONTROL_GAP")
-            raise
+    created_any = False
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            for alias, issue in issues.items():
+                tag = "gap" if issue in {"MISSING", "UNKNOWN", "FEED_GAP"} else "signal"
+                _, created = ledger.enqueue(db, "uplink", tag, ids[alias], now)
+                created_any = created_any or created
+    except (ValueError, sqlite3.Error):
+        alarm("PORT_CONTROL_GAP")
+        raise
+    if created_any:
+        db.wake.set()
     return issues

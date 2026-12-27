@@ -1,5 +1,10 @@
-from karak import bridge
+import asyncio
+import sqlite3
+from collections.abc import Callable
+
+from karak import bridge, leader, response, runtime
 from karak import ledger as log
+from karak.supervisor import Supervisor
 
 
 def reserve(db: log.DB, ticket: int, role: str, now: int) -> bool:
@@ -15,9 +20,6 @@ def reserve(db: log.DB, ticket: int, role: str, now: int) -> bool:
         return True
 
 
-from collections.abc import Callable
-
-
 def _frame(db: log.DB, ticket: int, role: str, model: dict) -> dict:
     brief = bridge.brief(db, ticket, role, model)
     frame = {k: brief[k] for k in ("role", "tag", "choices", "suggestion")}
@@ -25,12 +27,23 @@ def _frame(db: log.DB, ticket: int, role: str, model: dict) -> dict:
     return frame
 
 
-def _record(db: log.DB, ticket: int, role: str, choice: str, now: int) -> None:
+def _record_in_tx(db: log.DB, ticket: int, role: str, choice: str, now: int) -> None:
     if type(choice) is not str or choice not in bridge.REQUESTS[role]:
         raise ValueError("unapproved response")
-    bridge.offer(db, ticket, role, choice, now)
+    if choice not in bridge.brief(db, ticket, role, {})["choices"]:
+        raise PermissionError("invalid request")
+    value = "ASK_" + choice
+    if not db.execute("SELECT 1 FROM facts WHERE ticket=? AND actor=? AND code=?",
+                      (ticket, role, value)).fetchone():
+        log.record(db, ticket, now, role, value)
+        log.record(db, ticket, now, "collector:" + role, bridge.answer(db, ticket, choice))
+    log.record(db, ticket, now, role, "RETURNED")
+
+
+def _record(db: log.DB, ticket: int, role: str, choice: str, now: int) -> None:
     with db:
-        log.record(db, ticket, now, role, "RETURNED")
+        db.execute("BEGIN IMMEDIATE")
+        _record_in_tx(db, ticket, role, choice, now)
 
 
 def assign(db: log.DB, model: dict, local: Callable, alarm: Callable) -> Callable:
@@ -47,9 +60,6 @@ def assign(db: log.DB, model: dict, local: Callable, alarm: Callable) -> Callabl
     return bind
 
 
-from karak import runtime
-
-
 def select(frame: dict) -> str:
     hint = frame["suggestion"]
     return hint if hint in frame["choices"] else frame["choices"][0]
@@ -58,12 +68,6 @@ def select(frame: dict) -> str:
 def step(db: log.DB, now: int, grants: dict, fresh: bool, probe: Callable,
          alarm: Callable, model: dict, local: Callable = select) -> dict:
     return runtime.tick(db, now, grants, fresh, probe, alarm, assign(db, model, local, alarm))
-
-
-import asyncio
-import sqlite3
-from karak import leader, response
-from karak.supervisor import Supervisor
 
 
 async def listen(db: log.DB, ready: asyncio.Event, stop: asyncio.Event,
@@ -94,10 +98,12 @@ async def listen(db: log.DB, ready: asyncio.Event, stop: asyncio.Event,
                     if choice is None:
                         raise ValueError("no reply")
                     at = clock()
-                    leader.check(db, term, at)
-                    if at < now or log.case(db, ticket) != snapshot:
-                        raise PermissionError("stale assignment")
-                    _record(db, ticket, role, choice, at)
+                    with db:
+                        db.execute("BEGIN IMMEDIATE")
+                        leader.check(db, term, at)
+                        if at < now or log.case(db, ticket) != snapshot:
+                            raise PermissionError("stale assignment")
+                        _record_in_tx(db, ticket, role, choice, at)
                 except PermissionError:
                     alarm("ADVISORY_STALE")
                 except (LookupError, ValueError, sqlite3.Error):

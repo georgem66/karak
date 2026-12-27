@@ -1,3 +1,6 @@
+import sqlite3
+from collections.abc import Callable
+
 from karak import ledger
 
 
@@ -17,10 +20,6 @@ def consume(db: ledger.DB, org: str, subject: str, purpose: str,
                              "AND purpose=? AND cap=? AND used<=cap-?",
                              (amount, *key, ceiling, amount))
         return updated.rowcount == 1
-
-
-from collections.abc import Callable
-import sqlite3
 
 
 def read_allowed(db: ledger.DB, key: tuple[str, str, str], allowed: bool,

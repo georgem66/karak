@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from karak.verify import ROLES
+
 
 @dataclass(frozen=True)
 class Takeover:
@@ -35,6 +37,8 @@ class Trial:
 
 
 def restored(trial: Trial) -> str:
+    if type(trial) is not Trial:
+        return "HOLD"
     times = (trial.interrupted, trial.recovered, trial.ready, trial.max_outage, trial.max_loss)
     if not all(type(x) is int and x >= 0 for x in times):
         return "HOLD"
@@ -45,13 +49,13 @@ def restored(trial: Trial) -> str:
     return "REVIEW" if all(v is True for v in checks) else "HOLD"
 
 
-from karak.verify import ROLES
-
-
 def reconnect(trial: Trial, revision: int, votes: tuple, worker: str, fresh: bool) -> str:
-    if fresh is not True or restored(trial) != "REVIEW" or len(votes) != len(ROLES):
+    if (fresh is not True or restored(trial) != "REVIEW"
+            or not isinstance(votes, tuple) or len(votes) != len(ROLES)):
         return "HOLD"
-    if type(revision) is not int or revision <= 0 or not worker:
+    if type(revision) is not int or revision <= 0 or type(worker) is not str or not worker:
+        return "HOLD"
+    if not all(isinstance(v, tuple) and len(v) == 4 for v in votes):
         return "HOLD"
     if {role for role, _, _, _ in votes} != set(ROLES):
         return "HOLD"

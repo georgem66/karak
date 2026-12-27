@@ -1,5 +1,7 @@
 from collections import Counter
+from contextlib import closing
 
+from karak import alerts, edge, leader, response, team
 from karak import ledger as log
 from karak.research import REQUESTS
 from karak.verify import ROLES
@@ -25,10 +27,6 @@ def grade(db: log.DB, ticket: int) -> bool:
             if [r[2] for r in group if r[1] == role and r[2] in ("ASSIGNED","RETURNED")] != ["ASSIGNED","RETURNED"]:
                 return False
     return Counter(r[1] for r in second if r[2] == "PASS") == Counter(ROLES)
-
-
-from karak import alerts, edge, leader, response, team
-from contextlib import closing
 
 
 def outage(role: str) -> dict:

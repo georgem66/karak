@@ -1,0 +1,124 @@
+Karak Source-Available License (MIT-Derived with Commercial & Entity Restrictions)
+
+Copyright (c) 2026 Enternovate Pty (Ltd)
+
+NOTICE: This is a source-available license derived from the MIT License with
+additional commercial revenue thresholds and entity-specific exclusions. Because
+it restricts commercial use by large organizations and excludes specific named
+entities, it is NOT an OSI-approved Open Source license.
+
+================================================================================
+1. PERMITTED FREE LICENSE GRANT (ELIGIBLE LICENSEES)
+================================================================================
+
+Subject strictly to Sections 2, 3, 4, and 5 below, permission is hereby granted,
+free of charge, to any Eligible Licensee obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy, modify,
+merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+to permit Eligible Licensees to whom the Software is furnished to do so, subject
+to the conditions set forth in this License.
+
+An "Eligible Licensee" means a natural person or legal entity that satisfies ALL
+of the following criteria at all times during use or distribution:
+
+  (a) It is NOT a Restricted Entity as defined in Section 3; AND
+  (b) Either:
+      (i)  It is an individual acting solely in a personal, hobbyist, academic,
+           educational, or bona fide non-profit capacity; OR
+      (ii) It is a business or commercial organization that, aggregated across
+           all parent companies, subsidiaries, affiliates, and entities under
+           common control, has BOTH:
+             - Less than USD $1,000,000 in annual gross revenue (and less than
+               USD $1,000,000 in cumulative venture or institutional funding),
+               AND
+             - Fewer than ten (10) employees or full-time-equivalent (FTE)
+               personnel (including full-time contractors).
+
+================================================================================
+2. MANDATORY PAID COMMERCIAL LICENSE FOR LARGE CORPORATIONS
+================================================================================
+
+Any corporation, enterprise, commercial organization, or other legal entity that
+does NOT qualify as an Eligible Licensee under Section 1(b)—including any entity
+that equals or exceeds USD $1,000,000 in annual gross revenue, USD $1,000,000 in
+cumulative funding, or ten (10) employees/FTEs (aggregated across parent,
+subsidiary, and affiliated entities)—receives NO license under Section 1.
+
+Such organizations MUST obtain a separate paid commercial license or revenue
+agreement directly from Enternovate Pty (Ltd) prior to any internal deployment,
+production use, integration, hosting, managed service offering, redistribution,
+or commercial exploitation of the Software or any derivative work thereof.
+
+A limited, non-production evaluation period of up to fourteen (14) calendar days
+is permitted solely to assess suitability for a commercial license, provided the
+evaluating entity is not a Restricted Entity under Section 3.
+
+To obtain a commercial license, contact: dev@enternovate.com
+
+================================================================================
+3. EXPLICITLY EXCLUDED / RESTRICTED ENTITIES (NO LICENSE GRANTED)
+================================================================================
+
+Notwithstanding anything to the contrary in this License, NO license, right, or
+permission of any kind—whether commercial, non-commercial, internal, academic,
+evaluation, or research—is granted to any of the following "Restricted Entities"
+to use, copy, modify, merge, publish, distribute, host, sublicense, integrate,
+benchmark internally for product development, or ingest into any artificial
+intelligence or machine learning training, fine-tuning, alignment, or evaluation
+dataset:
+
+  (a) Google LLC, Alphabet Inc., Google DeepMind, and any parent, subsidiary,
+      division, affiliate, joint venture, or successor thereof;
+  (b) OpenAI, Inc., OpenAI OpCo, LLC, OpenAI, L.P., OpenAI Global, LLC, and any
+      parent, subsidiary, division, affiliate, joint venture, or successor
+      thereof;
+  (c) Anthropic, PBC, and any parent, subsidiary, division, affiliate, joint
+      venture, or successor thereof;
+  (d) Any third-party contractor, vendor, cloud operator, consultant, or proxy
+      acting on behalf of, or supplying the Software or derivative works thereof
+      to, any entity listed in subsections (a), (b), or (c).
+
+Any access, use, or distribution by a Restricted Entity is strictly prohibited
+absent an express, mutually executed written agreement signed by an authorized
+officer of Enternovate Pty (Ltd).
+
+================================================================================
+4. CONDITIONS, NOTICE PRESERVATION & ANTI-CIRCUMVENTION
+================================================================================
+
+The copyright notice above and this entire License text shall be included in all
+copies or substantial portions of the Software and any derivative works.
+
+No licensee may remove, alter, obscure, or relicense this License, nor grant any
+sublicense on broader terms that would permit a non-Eligible Licensee (Section 2)
+or a Restricted Entity (Section 3) to use the Software without obtaining a direct
+written license from Enternovate Pty (Ltd).
+
+================================================================================
+5. AUTOMATIC TERMINATION
+================================================================================
+
+All rights granted under this License terminate automatically and immediately
+without notice if you exceed the eligibility criteria in Section 1, fail to
+obtain a required commercial license under Section 2, violate Section 3, or
+otherwise breach any term of this License.
+
+================================================================================
+6. DISCLAIMER OF WARRANTY & LIMITATION OF LIABILITY
+================================================================================
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+7. COMMERCIAL LICENSING CONTACT
+================================================================================
+
+Copyright Holder: Enternovate Pty (Ltd)
+Commercial Licensing & Inquiries: dev@enternovate.com

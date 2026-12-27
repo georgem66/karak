@@ -1,4 +1,5 @@
 import re
+from collections.abc import Callable
 
 from karak import ledger as log
 
@@ -23,9 +24,6 @@ def clean(dest: str, data: dict) -> dict:
             or not re.fullmatch(r"lab:[1-9][0-9]{0,18}:" + re.escape(dest), data["id"])):
         raise ValueError("scope")
     return data
-
-
-from collections.abc import Callable
 
 
 def egress(actor: str | None, channel: str, write: Callable[[bytes], None]) -> bool:

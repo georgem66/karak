@@ -1,10 +1,19 @@
 import hashlib
 import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass
+
+import httpx
 
 SOURCES = frozenset({"OISF/suricata", "osquery/osquery", "aquasecurity/trivy",
                      "modelcontextprotocol/python-sdk", "SigmaHQ/sigma",
                      "open-policy-agent/opa", "prometheus/alertmanager"})
+
+APPROVED_LICENSES = frozenset({
+    "Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0",
+    "GPL-2.0-only", "GPL-2.0-or-later", "LGPL-2.1-only", "LGPL-2.1-or-later",
+    "DRL-1.1",
+})
 
 
 @dataclass(frozen=True)
@@ -20,13 +29,10 @@ def card(repo: str, commit: str, body: bytes, license_id: str) -> Card:
         raise ValueError("unapproved source")
     if not 0 < len(body) <= 262144 or not re.fullmatch("[A-Za-z0-9.+-]{1,64}", license_id):
         raise ValueError("invalid reference")
-    if license_id in {"NONE", "NOASSERTION"}:
+    if license_id not in APPROVED_LICENSES:
         raise ValueError("rights review")
     body.decode("utf-8", errors="strict")
     return Card(repo, commit, hashlib.sha256(body).hexdigest(), license_id)
-
-
-import httpx
 
 
 def manual(repo: str, commit: str, license_id: str,
@@ -48,8 +54,6 @@ def manual(repo: str, commit: str, license_id: str,
                 body.extend(chunk)
     return card(repo, commit, bytes(body), license_id)
 
-
-from collections import Counter, defaultdict
 
 REQUESTS = {
     "leader": ("DELIVERY", "ASSIGNMENTS"),

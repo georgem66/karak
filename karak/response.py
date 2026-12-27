@@ -1,3 +1,6 @@
+from dataclasses import dataclass
+
+from karak import alerts, edge
 from karak import ledger as log
 
 
@@ -19,9 +22,6 @@ def scope(db: log.DB, ticket: int, now: int) -> str:
         if (row["point"], row["tag"]) != ("reports", "export"):
             return move(db, ticket, "OPEN", "OPERATOR", "triage", "NO_RUNBOOK", now, page=True)
         return move(db, ticket, "OPEN", "SCOPED", "triage", "EXPORT_RULE", now)
-
-
-from karak import edge
 
 
 def contain(db: log.DB, ticket: int, now: int) -> str:
@@ -49,9 +49,6 @@ def setting(db: log.DB) -> tuple[int, int]:
 
 def service_allows(db: log.DB, operation: str) -> bool:
     return operation == "summary" or (operation == "export" and setting(db)[0] == 1)
-
-
-from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
@@ -88,15 +85,15 @@ def repair(db: log.DB, ticket: int, now: int, grant: Grant | None) -> str:
                     "EXPORT_OFF" if enabled else "NO_CHANGE", now)
 
 
-from karak import alerts
-
-
 def complete(db: log.DB, ticket: int) -> bool:
-    unfinished = db.execute(
-        "SELECT actor FROM facts WHERE ticket=? AND code='ASSIGNED' "
-        "EXCEPT SELECT actor FROM facts WHERE ticket=? AND code='RETURNED'",
-        (ticket, ticket)).fetchone()
-    return unfinished is None
+    rows = db.execute(
+        "SELECT actor, "
+        "SUM(CASE WHEN code='ASSIGNED' THEN 1 ELSE 0 END), "
+        "SUM(CASE WHEN code='RETURNED' THEN 1 ELSE 0 END) "
+        "FROM facts WHERE ticket=? AND code IN ('ASSIGNED','RETURNED') GROUP BY actor",
+        (ticket,),
+    ).fetchall()
+    return all(assigned == returned for _, assigned, returned in rows)
 
 
 def seal(db: log.DB, ticket: int, now: int) -> str:

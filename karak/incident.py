@@ -1,6 +1,10 @@
+import asyncio
+import json
 from collections.abc import Callable
-from karak import ledger, mandate, watch
+from contextlib import closing
+from dataclasses import replace
 
+from karak import ledger, mandate, team, watch
 
 PROFILE = frozenset({("START", "agent"), ("agent", "agent"),
                      ("START", "user"), ("START", "child")})
@@ -14,10 +18,6 @@ def request(db: ledger.DB, op: mandate.Operation, grant: mandate.Permit, now: in
     code = root.principal if permitted else "denied"
     return watch.intercept(db, family, code, permitted, PROFILE, event, now,
                            lambda _: effect("summary"), alarm)
-
-
-import asyncio
-from karak import team
 
 
 async def first_signal(db: ledger.DB, effect: Callable, alarm: Callable) -> tuple:
@@ -52,9 +52,6 @@ async def first_signal(db: ledger.DB, effect: Callable, alarm: Callable) -> tupl
         await asyncio.wait_for(listener, 1)
 
 
-from dataclasses import replace
-
-
 def offline(db: ledger.DB, effect: Callable, alarm: Callable) -> tuple:
     op = mandate.Operation("a", "root7", "agent", "read", "summary", "desk", "review", 10)
     grant = mandate.Permit(op, 50)
@@ -69,10 +66,6 @@ def offline(db: ledger.DB, effect: Callable, alarm: Callable) -> tuple:
     other = replace(op, job="root8")
     normal = request(db, other, mandate.Permit(other, 50), 6, "3" * 32, effect, alarm)
     return first, retry, normal
-
-
-import json
-from contextlib import closing
 
 
 def demonstrate() -> dict:

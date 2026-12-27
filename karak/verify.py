@@ -1,4 +1,9 @@
+from collections.abc import Callable
+from contextlib import closing
+
+from karak import edge
 from karak import ledger as log
+from karak import response as crew
 
 ROLES = ("integrity", "prevention", "stability")
 
@@ -11,9 +16,6 @@ def window(db: log.DB, ticket: int, rev: int, now: int) -> int:
     return row["sealed"]
 
 
-from karak import response as crew
-
-
 def integrity(db: log.DB, ticket: int, rev: int, now: int) -> bool:
     window(db, ticket, rev, now)
     row = db.execute("SELECT enabled,rev FROM config WHERE feature='export'").fetchone()
@@ -21,12 +23,10 @@ def integrity(db: log.DB, ticket: int, rev: int, now: int) -> bool:
             and not crew.service_allows(db, "export"))
 
 
-from contextlib import closing
-from karak import edge
-
-
 def prevention(db: log.DB, ticket: int, rev: int, now: int) -> bool:
     window(db, ticket, rev, now)
+    if crew.service_allows(db, "export"):
+        return False
     effects, alarms = [], []
     with closing(log.open_db()) as scratch:
         def probe(method: str, path: str) -> int:
@@ -35,9 +35,6 @@ def prevention(db: log.DB, ticket: int, rev: int, now: int) -> bool:
         denied = probe("POST", "/export")
         accepted = probe("GET", "/summary")
     return (denied, accepted, effects, alarms) == (403, 200, ["/summary"], [])
-
-
-from collections.abc import Callable
 
 
 def sample(db: log.DB, ticket: int, rev: int, now: int, probe: Callable[[], int]) -> None:

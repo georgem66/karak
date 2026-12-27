@@ -1,4 +1,8 @@
+import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
+
+from karak import ledger
 
 REQUIRED = frozenset({"source", "secrets", "dependencies", "origin", "config", "image"})
 
@@ -30,11 +34,6 @@ def triage(applicability: str, active_exploitation: bool, fresh: bool) -> tuple[
     if applicability == "MATCH":
         return "HOLD", "URGENT" if active_exploitation else "REMEDIATE"
     return "HOLD", "CHECK"
-
-
-import sqlite3
-from collections.abc import Callable
-from karak import ledger
 
 
 def admission(db: ledger.DB, event: str, revision: str, build: str, reports: tuple[Finding, ...],

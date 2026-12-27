@@ -63,6 +63,7 @@ def test_server() -> None:
                 ok = await client.call_tool("guard_request", {"code": "OWNER"})
                 assert ok.structuredContent == {"status": "RECORDED"}
                 info = await client.call_tool("guard_brief", {})
+                assert info.structuredContent is not None
                 assert info.structuredContent["requests"] == ["ASK_OWNER"]
                 assert info.structuredContent["answers"] == ["OWNER_PRESENT"]
                 assert log.case(db, ticket)["phase"] == "OPEN"
@@ -88,6 +89,66 @@ def test_stdio(tmp_path) -> None:
             async with ClientSession(read, write) as client:
                 await client.initialize()
                 info = await client.call_tool("guard_brief", {})
+                assert info.structuredContent is not None
                 assert info.structuredContent["ticket"] == ticket
                 assert info.structuredContent["role"] == "triage"
     asyncio.run(asyncio.wait_for(run(), 15))
+
+
+def test_bridge_audit_dos_fail_closed_and_sanitization(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    from mcp.shared.memory import create_connected_server_and_client_session
+    from karak import audit
+
+    async def run() -> None:
+        with closing(log.open_db()) as db:
+            ticket = attempt(db)
+            server = bridge.server(db, ticket, "triage", {})
+            async with create_connected_server_and_client_session(server) as client:
+                ok = await client.call_tool("guard_request", {"code": "OWNER"})
+                assert ok.structuredContent == {"status": "RECORDED"}
+
+                # DoS payload exceeding MAX_INPUT_ELEMENTS rejected cleanly.
+                huge = await client.call_tool("guard_request", {"code": "SCOPE", "junk": list(range(1500))})
+                assert huge.structuredContent == {"status": "DENIED"}
+
+                rows = db.execute(
+                    "SELECT tool_name, policy_verdict, policy_reason FROM ai_audit_log ORDER BY seq"
+                ).fetchall()
+                assert [(r[0], r[1], r[2]) for r in rows] == [
+                    ("guard_request", "ALLOW", "recorded"),
+                    ("guard_request", "DENY", "dos_rejected"),
+                ]
+                assert audit.verify_audit_chain(db)[0] is True
+
+                # Fail closed if audit logging fails with sqlite3.Error.
+                import sqlite3
+
+                def fail_audit(*args: object, **kwargs: object) -> None:
+                    raise sqlite3.OperationalError("audit store down")
+
+                monkeypatch.setattr(audit, "log_tool_call", fail_audit)
+                denied = await client.call_tool("guard_brief", {})
+                assert denied.structuredContent == {"status": "DENIED"}
+
+    asyncio.run(run())
+
+
+def test_bridge_brief_sanitizes_private_paths_and_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    from karak import rag_guard
+
+    seen_calls: list[str] = []
+    orig = rag_guard.sanitize_for_model_context
+
+    def spy(text: str, *, extra_secrets: tuple[str, ...] = ()) -> str:
+        seen_calls.append(text)
+        return orig(text, extra_secrets=extra_secrets)
+
+    monkeypatch.setattr(rag_guard, "sanitize_for_model_context", spy)
+    with closing(log.open_db()) as db:
+        ticket = attempt(db)
+        synth_key = "sk-" + "live-" + "1234567890abcdefghij"
+        out = bridge.brief(db, ticket, "triage", {("triage", "export"): f"/private/x {synth_key}"})
+        assert out["suggestion"] == "ABSTAIN"
+        assert out["point"] == "reports"
+        assert "reports" in seen_calls and "triage" in seen_calls

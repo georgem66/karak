@@ -1,6 +1,9 @@
 from dataclasses import dataclass
 
+from karak import alerts, edge
 from karak import ledger as log
+from karak import response as crew
+from karak.verify import ROLES
 
 
 @dataclass(frozen=True)
@@ -63,7 +66,7 @@ def corroborated(db: log.DB, ticket: int, receipts: tuple[Receipt, ...], now: in
         return False
     return (type(now) is int and all(
         type(r) is Receipt and type(r.ticket) is int and r.ticket == ticket
-        and r.event == row["event"] and type(r.revision) is int and r.revision == 1
+        and r.event == row["event"] and type(r.revision) is int and r.revision >= 1
         and type(r.observed) is int and row["opened"] <= r.observed <= now <= r.observed + 30
         for r in receipts)
         and {r.issuer for r in receipts} == {"audit", "witness"}
@@ -97,11 +100,6 @@ def declare(db: log.DB, term: Term, ticket: int, now: int) -> bool:
         return True
 
 
-from karak import alerts, edge
-from karak import response as crew
-from karak.verify import ROLES
-
-
 @dataclass(frozen=True)
 class Release:
     ticket: int
@@ -112,6 +110,8 @@ class Release:
 
 
 def ready(db: log.DB, ticket: int, now: int, proof: Release) -> bool:
+    if type(now) is not int or now < 0:
+        return False
     row = log.case(db, ticket)
     if (row["phase"] != "WATCH" or type(proof) is not Release
             or type(proof.ticket) is not int or proof.ticket != ticket

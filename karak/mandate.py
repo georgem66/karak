@@ -1,4 +1,9 @@
-from dataclasses import dataclass
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from uuid import uuid4
+
+from karak import ledger
 
 
 @dataclass(frozen=True)
@@ -34,12 +39,6 @@ def permitted(op: Operation, permit: Permit, now: int, revoked: set[str]) -> boo
             == ("read", "summary", "desk", "review"))
 
 
-from collections.abc import Callable
-from uuid import uuid4
-import sqlite3
-from karak import ledger
-
-
 def dispatch(db: ledger.DB, op: Operation, permit: Permit, now: int, revoked: set[str],
              effect: Callable, alarm: Callable) -> bool:
     if permitted(op, permit, now, revoked):
@@ -52,9 +51,6 @@ def dispatch(db: ledger.DB, op: Operation, permit: Permit, now: int, revoked: se
     except sqlite3.Error:
         alarm("LOCAL_STORE_DOWN")
     return False
-
-
-from dataclasses import replace
 
 
 def leader_request(db: ledger.DB, op: Operation, permit: Permit, now: int, revoked: set[str],

@@ -1,11 +1,14 @@
+import ssl
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from karak import relay
 
 
-MESSAGE = dict(id="lab:1:soc", ticket=1, point="reports", tag="export", code="NOTICE", at=10)
+MESSAGE: dict[str, Any] = dict(id="lab:1:soc", ticket=1, point="reports", tag="export", code="NOTICE", at=10)
 
 
 def test_envelope() -> None:
@@ -32,10 +35,6 @@ def test_accept(tmp_path: Path) -> None:
                   b'{"id":"lab:1:soc",' + body[1:]):
         with pytest.raises(ValueError):
             relay.accept(path, "lab", "soc", wrong, MESSAGE["id"])
-
-
-import ssl
-import subprocess
 
 
 def certificates(folder: Path) -> None:

@@ -1,5 +1,7 @@
 from collections.abc import Callable
 
+import httpx
+
 from karak import boundary
 from karak import ledger as log
 
@@ -11,13 +13,19 @@ def notified(db: log.DB, ticket: int, code: str = "NOTICE") -> bool:
 
 
 def deliver(db: log.DB, now: int, send: Callable, alarm: Callable) -> bool:
-    item = db.execute("SELECT seq,dest,attempts,ticket,point,tag,code,ts FROM alerts "
-                      "JOIN facts USING(seq) JOIN cases ON cases.id=facts.ticket "
-                      "WHERE state='PENDING' AND due<=? ORDER BY due,seq,dest LIMIT 1",
-                      (now,)).fetchone()
-    if item is None:
-        return False
-    seq, dest, attempts, ticket, point, tag, code, at = item
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        item = db.execute("SELECT seq,dest,attempts,ticket,point,tag,code,ts FROM alerts "
+                          "JOIN facts USING(seq) JOIN cases ON cases.id=facts.ticket "
+                          "WHERE state='PENDING' AND due<=? ORDER BY due,seq,dest LIMIT 1",
+                          (now,)).fetchone()
+        if item is None:
+            return False
+        seq, dest, attempts, ticket, point, tag, code, at = item
+        cur = db.execute("UPDATE alerts SET state='IN_FLIGHT' "
+                         "WHERE seq=? AND dest=? AND state='PENDING'", (seq, dest))
+        if cur.rowcount != 1:
+            return False
     key = f"lab:{seq}:{dest}"
     data = dict(id=key, ticket=ticket, point=point, tag=tag, code=code, at=at)
     try:
@@ -29,14 +37,12 @@ def deliver(db: log.DB, now: int, send: Callable, alarm: Callable) -> bool:
     state = "ACK" if good else "DEAD" if dead else "PENDING"
     due = now if good or dead else now + delays[attempts]
     with db:
+        db.execute("BEGIN IMMEDIATE")
         db.execute("UPDATE alerts SET state=?,due=?,attempts=attempts+1 "
                    "WHERE seq=? AND dest=?", (state, due, seq, dest))
     if dead:
         alarm(f"ALERT_DEAD:{dest}")
     return True
-
-
-import httpx
 
 
 def sender(routes: dict[str, tuple[str, httpx.Client]]) -> Callable:

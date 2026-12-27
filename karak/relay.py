@@ -1,4 +1,16 @@
-from karak import boundary
+import json
+import sqlite3
+import ssl
+import threading
+from collections.abc import Callable
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from karak import alerts, boundary
 from karak import ledger as log
 
 
@@ -6,12 +18,6 @@ def envelope(peer: str, dest: str, data: dict) -> str:
     if peer != "lab":
         raise ValueError("untrusted sender")
     return boundary.clean(dest, data)["id"]
-
-
-import json
-import sqlite3
-from contextlib import closing
-from pathlib import Path
 
 
 def unique(pairs: list) -> dict:
@@ -28,15 +34,14 @@ def accept(path: Path, peer: str, dest: str, raw: bytes, header: str) -> str:
     if header != key:
         raise ValueError("delivery id")
     item = json.dumps(data, sort_keys=True)
-    with closing(sqlite3.connect(path)) as db, db:
+    with closing(sqlite3.connect(path, isolation_level="IMMEDIATE", timeout=5.0)) as db, db:
+        db.execute("PRAGMA busy_timeout=5000")
+        db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY, body TEXT NOT NULL)")
         db.execute("INSERT OR IGNORE INTO inbox VALUES(?,?)", (key, item))
         if db.execute("SELECT body FROM inbox WHERE id=?", (key,)).fetchone()[0] != item:
             raise ValueError("conflict")
     return key
-
-
-import ssl
 
 
 def contexts(folder: Path) -> tuple[ssl.SSLContext, ssl.SSLContext]:
@@ -50,19 +55,19 @@ def contexts(folder: Path) -> tuple[ssl.SSLContext, ssl.SSLContext]:
     return site, client
 
 
-from http.server import BaseHTTPRequestHandler, HTTPServer
-
-
 def listener(ctx: ssl.SSLContext, dest: str, path: Path) -> HTTPServer:
+    slots = threading.BoundedSemaphore(16)
+
     class Handler(BaseHTTPRequestHandler):
         timeout = 2
 
-        def log_message(self, fmt: str, *args: object) -> None:
+        def log_message(self, format: str, *args: Any) -> None:
             return None
 
         def do_POST(self) -> None:
             try:
-                names = self.connection.getpeercert().get("subjectAltName", ())
+                peer_cert = self.connection.getpeercert()
+                names = peer_cert.get("subjectAltName", ()) if isinstance(peer_cert, dict) else ()
                 lengths = self.headers.get_all("Content-Length", [])
                 if (names != (("DNS", "lab.invalid"),) or self.path != "/inbox"
                         or "Transfer-Encoding" in self.headers or len(lengths) != 1
@@ -83,22 +88,39 @@ def listener(ctx: ssl.SSLContext, dest: str, path: Path) -> HTTPServer:
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps({"receipt": key}).encode())
-    server = HTTPServer(("127.0.0.1", 0), Handler)
-    server.socket = ctx.wrap_socket(server.socket, server_side=True)
-    return server
 
+    class BoundedTLSServer(ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
 
-import httpx
-from karak import alerts
+        def process_request(self, request: Any, client_address: Any) -> None:
+            if not slots.acquire(blocking=False):
+                self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request, client_address)
+            except Exception:
+                slots.release()
+                self.shutdown_request(request)
+
+        def process_request_thread(self, request: Any, client_address: Any) -> None:
+            tls_sock = request
+            try:
+                request.settimeout(2.0)
+                tls_sock = ctx.wrap_socket(request, server_side=True)
+                super().process_request_thread(tls_sock, client_address)
+            except (OSError, ssl.SSLError):
+                self.shutdown_request(tls_sock)
+            finally:
+                slots.release()
+
+    return BoundedTLSServer(("127.0.0.1", 0), Handler)
 
 
 def send_local(port: int, ctx: ssl.SSLContext, dest: str, data: dict) -> str:
     url = f"https://127.0.0.1:{port}/inbox"
     with httpx.Client(verify=ctx, trust_env=False) as client:
         return alerts.sender({dest: (url, client)})(dest, data)
-
-
-from collections.abc import Callable
 
 
 def fanout(db: log.DB, ports: dict[str, int], ctx: ssl.SSLContext,

@@ -51,7 +51,10 @@ def test_status_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     with closing(log.open_db()) as db:
         alarms = []
         app = edge.wsgi(db, lambda: b"PRIVATE", alarms.append)
-        status = lambda code, headers: results.append(code)
+
+        def status(code: str, headers: list[tuple[str, str]]) -> None:
+            results.append(code)
+
         assert app(env, status) == [b"ok"]
         monkeypatch.setattr(boundary, "egress", lambda actor, channel, write: False)
         assert app(env, status) == [b"denied"]
