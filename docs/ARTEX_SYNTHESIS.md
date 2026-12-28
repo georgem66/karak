@@ -6,7 +6,7 @@
 
 ## 1. Paradigm Inversion: Offensive Orchestration to Defensive Enforcement
 
-ARTEX orchestrates autonomous offensive penetration-testing workflows across targets. Karak inverts those coordination, isolation, verification, and telemetry patterns into a **deterministic-first continuous defensive guard, uncensored-AI zero-trust assurance layer, and verified auto-patching platform**:
+ARTEX orchestrates autonomous offensive penetration-testing workflows across targets. Karak inverts those coordination, isolation, verification, and telemetry patterns into a **deterministic-first continuous defensive guard, zero-trust model assurance layer, and verified auto-patching platform**:
 
 | Dimension | ARTEX (Offensive Pentest Platform) | Karak (Defensive Guard & Verified Auto-Patching) |
 |---|---|---|
@@ -63,4 +63,4 @@ ARTEX orchestrates autonomous offensive penetration-testing workflows across tar
 1. **No Allow-on-Timeout or Allow-on-Failure Defaults:** Every ambiguous, timed-out, or tampered state resolves deterministically to `HOLD` or `DENY`.
 2. **No Plaintext Secret Retention or Unredacted Captures:** Secrets, tokens, and PII are redacted before persistence, alerting, or model invocation; restricted local sanctuary directories are hard-excluded across snapshots, audits, and contexts.
 3. **No TLS Verification Bypass:** `verify_tls=False` and `verify=False` are rejected on remote MCP endpoints, service probes, and scanned application code.
-4. **No Model Authority Over Governance:** Backing models—including uncensored profiles—never approve requests, issue receipts, mutate standing policy, cast verifier votes, or delete backups.
+4. **No Model Authority Over Governance:** Untrusted backing models never approve requests, issue receipts, mutate standing policy, cast verifier votes, or delete backups.

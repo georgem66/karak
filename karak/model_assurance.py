@@ -1,4 +1,4 @@
-"""Zero-trust uncensored-AI model assurance: bounded ReviewContext isolation,
+"""Zero-trust untrusted-model assurance: bounded ReviewContext isolation,
 deterministic model qualification drills, and fail-closed AssuranceGateway.
 """
 

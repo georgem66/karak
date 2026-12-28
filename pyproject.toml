@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "karak"
+version = "0.1.0"
+description = "Always-idle, zero-trust AI security guard: deterministic enforcement core, untrusted-model assurance enclave, local AOF + optional AWS WAF defense, 5-layer AI/MCP shield, and 7-stage verified auto-patcher."
+readme = "README.md"
+requires-python = ">=3.14"
+license = "MIT"
+authors = [
+    { name = "Andile Mushwana", email = "mushwanageorge66@gmail.com" },
+]
+keywords = [
+    "ai-security",
+    "cybersecurity",
+    "zero-trust",
+    "mcp-security",
+    "auto-patching",
+    "appsec",
+    "aws-waf",
+    "static-analysis",
+    "red-teaming",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Security",
+]
+dependencies = [
+    "httpx>=0.28.1",
+    "mcp>=1.26.0",
+    "pyyaml>=6.0.3",
+    "pyjwt>=2.12.1",
+]
+
+[project.urls]
+Homepage = "https://georgem66.github.io/georgem66/"
+Repository = "https://github.com/georgem66/karak"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.0.2",
+    "ruff>=0.15.10",
+    "ty>=0.0.21",
+]
+
+[project.scripts]
+karak = "karak.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["karak*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py314"

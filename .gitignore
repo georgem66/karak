@@ -1,5 +1,10 @@
 __pycache__/
 .pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+.venv/
 *.sqlite*
 *.db*
 *.pem
@@ -7,3 +12,6 @@ __pycache__/
 .env*
 private/
 .karak_backups/
+job-search/
+Andile_Mushwana_*.pdf
+Andile_Mushwana_*.docx

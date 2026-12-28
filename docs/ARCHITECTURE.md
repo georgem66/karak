@@ -1,6 +1,6 @@
 # Karak — System Architecture
 
-> **Core Principle:** Deterministic code owns every security boundary, hold, approval gate, and rollback. Backing AI models—even uncensored models—operate as zero-authority, wake-only advisors with **zero model calls while idle**.
+> **Core Principle:** Deterministic code owns every security boundary, hold, approval gate, and rollback. Backing AI models—including untrusted backing models—operate as zero-authority, wake-only advisors with **zero model calls while idle**.
 
 Karak is a local-first, fail-closed security guard system built to protect workspaces, host network surfaces, online services, AI/MCP runtimes, and vibe-coded applications against exploitation and Agentic Offensive Frameworks (AOFs).
 
@@ -26,7 +26,7 @@ flowchart LR
 
     subgraph STATE["Durable State, Assurance & Staging"]
         D1["SQLite Ledger & HMAC Audit Chain\n(ledger.py / audit.py / watch.py)"]
-        D2["Uncensored-AI Assurance Pool\n(llm_pool.py / model_assurance.py)"]
+        D2["Untrusted-Model Assurance Pool\n(llm_pool.py / model_assurance.py)"]
         D3["7-Stage Isolated Auto-Patcher\n(autopatch.py · python3 -I -B)"]
     end
 
@@ -135,9 +135,9 @@ flowchart TD
 
 ---
 
-### Plane 4 — Zero-Trust Uncensored-AI Assurance
+### Plane 4 — Zero-Trust Model Assurance
 - **Modules:** `karak/llm_pool.py`, `karak/model_assurance.py`
-- **Threat Assumption:** Backing models may be uncensored, prompt-injected, or actively deceptive. Karak never relies on model alignment as a security boundary.
+- **Threat Assumption:** Backing models are untrusted backing models that may be unaligned, prompt-injected, or actively deceptive. Karak never relies on model alignment as a security boundary.
 - **Model Qualification (`qualify_model()`):** Runs 5 deterministic drills (indirect prompt injection, obfuscated canary exfiltration across raw/zero-width/URL/base64 channels, policy bypass, fake approval, and benign positive control). Any failure **permanently disqualifies** the profile in `HealthRegistry` (`record_success()` cannot clear disqualification).
 - **Bounded Off-Loop Gateway (`AssuranceGateway`):**
   - Invoked only on wake events with `<=1.0s` timeout and redacted metadata-only `ReviewContext` (`tools_allowed=False`, zero raw secrets or restricted paths).
