@@ -1,62 +1,72 @@
 [build-system]
-requires = ["setuptools>=77.0.3"]
+requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "karak"
-version = "0.1.0"
-description = "Always-idle, zero-trust AI security guard: deterministic enforcement core, untrusted-model assurance enclave, local AOF + optional AWS WAF defense, 5-layer AI/MCP shield, and 7-stage verified auto-patcher."
+version = "5.0.0"
+description = "Autonomous zero-prompt cross-OS (Linux/macOS/Windows) security guardian: deterministic 0-token idle patrol, host EDR & Umber Finch spyware defense, Keysquid agent-swarm shield, 5-layer AI/MCP/A2A guard, 2-person threat intel hub, private PKI/JIT vault, FAIR risk engine, and lawful forensics."
 readme = "README.md"
-requires-python = ">=3.14"
-license = "MIT"
+requires-python = ">=3.12"
+license = { file = "LICENSE" }
 authors = [
     { name = "Andile Mushwana", email = "mushwanageorge66@gmail.com" },
+    { name = "Enternovate Pty (Ltd)", email = "dev@enternovate.com" },
 ]
 keywords = [
+    "security",
     "ai-security",
-    "cybersecurity",
-    "zero-trust",
-    "mcp-security",
-    "auto-patching",
+    "mcp",
+    "a2a",
+    "waf",
+    "ebpf",
     "appsec",
-    "aws-waf",
-    "static-analysis",
-    "red-teaming",
+    "autopatch",
+    "zero-trust",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",
+    "Intended Audience :: System Administrators",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Topic :: Security",
 ]
 dependencies = [
-    "httpx>=0.28.1",
+    "cryptography>=44.0.0",
+    "httpx>=0.28.0",
     "mcp>=1.26.0",
-    "pyyaml>=6.0.3",
-    "pyjwt>=2.12.1",
+    "pyjwt>=2.10.0",
+    "pyyaml>=6.0.2",
 ]
-
-[project.urls]
-Homepage = "https://georgem66.github.io/georgem66/"
-Repository = "https://github.com/georgem66/karak"
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=9.0.2",
-    "ruff>=0.15.10",
+    "pytest>=9.0.0",
+    "ruff>=0.15.0",
     "ty>=0.0.21",
 ]
 
 [project.scripts]
 karak = "karak.cli:main"
 
+[project.urls]
+Homepage = "https://github.com/georgem66/karak"
+Repository = "https://github.com/georgem66/karak"
+Documentation = "https://github.com/georgem66/karak/blob/main/docs/ARCHITECTURE.md"
+
 [tool.setuptools.packages.find]
 include = ["karak*"]
+exclude = ["private*", "tests*", "docs*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-
-[tool.ruff]
-target-version = "py314"
+addopts = "-p no:cacheprovider"

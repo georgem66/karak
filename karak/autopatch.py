@@ -44,6 +44,7 @@ HIGH_IMPACT_RULES = frozenset({
     "cors_wildcard_credentials",
     "missing_db_rls",
     "open_rls_policy_true",
+    "superficial_rls_authenticated_only",
     "overbroad_anon_grant",
     "missing_route_auth",
 })
@@ -61,6 +62,7 @@ _BUILTIN_PROBE_RULES = frozenset({
     "tls_verify_disabled",
     "missing_db_rls",
     "open_rls_policy_true",
+    "superficial_rls_authenticated_only",
 })
 
 _JS_EXTENSIONS = frozenset({".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs"})
@@ -485,6 +487,18 @@ def _patch_open_rls_policy(source: str, finding: scanner.VerifiedFinding) -> tup
     return updated, "Replaced permissive USING (true) RLS policy with auth.uid() = owner_id", False
 
 
+def _patch_superficial_rls(source: str, finding: scanner.VerifiedFinding) -> tuple[str | None, str, bool]:
+    updated = re.sub(
+        r"(USING|WITH\s+CHECK)\s*\(\s*(?:auth\.role\s*\(\s*\)\s*=\s*'authenticated'|auth\.uid\s*\(\s*\)\s+IS\s+NOT\s+NULL)\s*\)",
+        r"\1 (auth.uid() = owner_id)",
+        source,
+        flags=re.I,
+    )
+    if updated == source:
+        return None, "superficial_rls_not_matched", False
+    return updated, "Replaced superficial authenticated-only RLS policy with auth.uid() = owner_id", False
+
+
 def _patch_broken_auth_idor(source: str, finding: scanner.VerifiedFinding) -> tuple[str | None, str, bool]:
     try:
         tree = ast.parse(source, filename=finding.file)
@@ -780,6 +794,7 @@ _BUILTIN_PATCHERS: dict[str, Callable[[str, scanner.VerifiedFinding], tuple[str 
     "ssrf_unvalidated_url": _patch_ssrf_url,
     "missing_db_rls": _patch_missing_db_rls,
     "open_rls_policy_true": _patch_open_rls_policy,
+    "superficial_rls_authenticated_only": _patch_superficial_rls,
     "broken_auth_idor": _patch_broken_auth_idor,
     "tls_verify_disabled": _patch_tls_verify_disabled,
     "path_traversal_unvalidated": _patch_path_traversal,
@@ -1420,7 +1435,9 @@ def _run_probe(req):
         return _verdict(False, is_attack=is_attack, no_crash=False, target_interacted=False, detail=f"sql_read_error:{exc}")
     tables = [m.group(1).lower() for m in scanner._CREATE_TABLE_RE.finditer(sql_text)]
     rls_tables = {m.group(1).lower() for m in scanner._ENABLE_RLS_RE.finditer(sql_text)}
-    has_open_policy = bool(scanner._OPEN_POLICY_RE.search(sql_text))
+    has_open_policy = bool(
+        scanner._OPEN_POLICY_RE.search(sql_text) or scanner._SUPERFICIAL_AUTH_RLS_RE.search(sql_text)
+    )
     has_owner_policy = bool(re.search(r"auth\.uid\(\)\s*=\s*owner_id|owner_id\s*=\s*auth\.uid\(\)", sql_text, re.I))
     target_tbl_m = re.search(r"table:([a-zA-Z_][a-zA-Z0-9_]*)", impacted_target)
     if target_tbl_m:
@@ -1525,7 +1542,7 @@ def _run_builtin_probe_subprocess(
             input=json.dumps(payload),
             cwd=str(staged_root),
             env=sanitized_env,
-            timeout=5.0,
+            timeout=15.0,
             capture_output=True,
             text=True,
             check=False,

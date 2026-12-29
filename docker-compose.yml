@@ -1,0 +1,33 @@
+services:
+  karak-guard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: karak-guard:4.0.0
+    container_name: karak-guard
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,nodev
+    volumes:
+      - karak_state:/var/lib/karak/state
+      - ./workspaces:/var/lib/karak/workspaces:ro
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    command:
+      - guard
+      - --watch
+      - --interval
+      - "5.0"
+      - --db
+      - /var/lib/karak/state/guard.sqlite
+      - --target
+      - /var/lib/karak/workspaces
+
+volumes:
+  karak_state:

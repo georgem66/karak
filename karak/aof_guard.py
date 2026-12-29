@@ -25,7 +25,7 @@ import os
 import re
 import sqlite3
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -120,6 +120,37 @@ AOF_SCHEMA = (
  reason TEXT NOT NULL,
  ts INTEGER NOT NULL
 )""",
+    """CREATE TABLE IF NOT EXISTS aof_keysquid_streaks(
+ subject_key TEXT PRIMARY KEY,
+ consec_404 INTEGER NOT NULL DEFAULT 0,
+ throttle_pages_remaining INTEGER NOT NULL DEFAULT 0,
+ retry_after_until INTEGER NOT NULL DEFAULT 0,
+ last_status INTEGER,
+ updated_at INTEGER NOT NULL
+)""",
+    """CREATE TABLE IF NOT EXISTS aof_read_volume(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ actor_key TEXT NOT NULL,
+ session_id TEXT NOT NULL,
+ source_ip TEXT NOT NULL,
+ object_id_hash TEXT NOT NULL,
+ response_bytes INTEGER NOT NULL,
+ ts INTEGER NOT NULL
+)""",
+    """CREATE INDEX IF NOT EXISTS idx_aof_read_vol_actor_ts
+ ON aof_read_volume(actor_key, ts)""",
+    """CREATE INDEX IF NOT EXISTS idx_aof_read_vol_ip_ts
+ ON aof_read_volume(source_ip, ts)""",
+    """CREATE TABLE IF NOT EXISTS aof_request_cadence(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ subject_key TEXT NOT NULL,
+ cluster_id TEXT NOT NULL DEFAULT '',
+ ts_ms INTEGER NOT NULL
+)""",
+    """CREATE INDEX IF NOT EXISTS idx_aof_cadence_subject_ts
+ ON aof_request_cadence(subject_key, ts_ms)""",
+    """CREATE INDEX IF NOT EXISTS idx_aof_cadence_cluster_ts
+ ON aof_request_cadence(cluster_id, ts_ms)""",
 )
 
 # Clean-room AOF & offensive automation indicators (original patterns; zero copied external code).
@@ -164,6 +195,22 @@ _ASN_RE = re.compile(r"^AS[0-9]{1,10}$", re.IGNORECASE)
 _HEX_RE = re.compile(r"^[0-9a-f]{32,64}$", re.IGNORECASE)
 _JA4_RE = re.compile(r"^[a-z0-9_]{12,64}$", re.IGNORECASE)
 
+# Clean-room Keysquid / ARTEX swarm probe markers.
+# NOTE: `norma` is strictly scoped to UA/headers/paths (NEVER JSON body names!).
+_KEYSQUID_UNCONDITIONAL_RE = re.compile(
+    r"(?:artex-enrich|artex-health-check|artex-probe-\d+|webhook\.site)",
+    re.IGNORECASE,
+)
+_KEYSQUID_NORMA_RE = re.compile(r"(?<![A-Za-z0-9])norma(?![A-Za-z0-9])", re.IGNORECASE)
+_KEYSQUID_TEST_EMAIL_RE = re.compile(r"test@example\.com", re.IGNORECASE)
+
+MAX_OBJECT_IDS_PER_FEEDBACK = 5000
+
+
+class AofMode(str, enum.Enum):
+    ENFORCE = "ENFORCE"
+    PASSIVE_CLASSIFY = "PASSIVE_CLASSIFY"
+
 
 class AofSeverity(str, enum.Enum):
     LOW = "LOW"
@@ -189,6 +236,9 @@ class AofSignalKind(str, enum.Enum):
     LOCAL_BLOCKLIST = "LOCAL_BLOCKLIST"
     MCP_AOF_ABUSE = "MCP_AOF_ABUSE"
     AWS_WAF_SIGNAL = "AWS_WAF_SIGNAL"
+    KEYSQUID_SWARM = "KEYSQUID_SWARM"
+    BULK_READ_EXFIL = "BULK_READ_EXFIL"
+    PASSIVE_CLASSIFICATION = "PASSIVE_CLASSIFICATION"
 
 
 def _is_valid_clock(now: Any) -> bool:
@@ -287,7 +337,16 @@ class LocalBlocklist:
 class AofPolicy:
     rate_policy: AofRatePolicy = field(default_factory=AofRatePolicy)
     blocklist: LocalBlocklist | None = None
+    mode: AofMode = AofMode.ENFORCE
     recon_404_threshold: int = 5
+    consecutive_404_throttle: int = 400
+    consecutive_404_contain: int = 1600
+    throttle_retry_after_seconds: int = 120
+    throttle_min_pages: int = 2
+    uniform_error_envelope: bool = False
+    bulk_read_window_seconds: int = 300
+    bulk_read_distinct_ids_threshold: int = 500
+    bulk_read_p99_multiplier: float = 5.0
     mutation_retry_threshold: int = 3
     mutation_window_seconds: int = 60
     error_ratio_min_count: int = 10
@@ -305,8 +364,18 @@ class AofPolicy:
     def __post_init__(self) -> None:
         if not isinstance(self.rate_policy, AofRatePolicy):
             raise ValueError("invalid rate_policy")
+        if not isinstance(self.mode, AofMode):
+            raise ValueError("invalid mode")
+        if type(self.uniform_error_envelope) is not bool:
+            raise ValueError("uniform_error_envelope must be bool")
         for attr in (
             "recon_404_threshold",
+            "consecutive_404_throttle",
+            "consecutive_404_contain",
+            "throttle_retry_after_seconds",
+            "throttle_min_pages",
+            "bulk_read_window_seconds",
+            "bulk_read_distinct_ids_threshold",
             "mutation_retry_threshold",
             "mutation_window_seconds",
             "error_ratio_min_count",
@@ -318,6 +387,10 @@ class AofPolicy:
         ):
             if not _is_positive_int(getattr(self, attr)):
                 raise ValueError(f"invalid policy field: {attr}")
+        if self.consecutive_404_throttle > self.consecutive_404_contain:
+            raise ValueError("consecutive_404_throttle must be <= consecutive_404_contain")
+        if not _is_finite_positive(self.bulk_read_p99_multiplier):
+            raise ValueError("invalid bulk_read_p99_multiplier")
         if not _is_finite_positive(self.error_ratio_threshold) or self.error_ratio_threshold > 1.0:
             raise ValueError("invalid error_ratio_threshold")
         if not _is_finite_positive(self.cadence_max_cv) or self.cadence_max_cv > 1.0:
@@ -348,6 +421,8 @@ class AofRequestEvent:
     body_sample: str = ""
     mcp_tool_name: str = ""
     waf_signals: tuple[Any, ...] = ()
+    ts_ms: int | None = None
+    in_flight_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -361,6 +436,10 @@ class AofAssessment:
     hold_triggered: bool
     lease_id: str | None = None
     governance_notice: str = ""
+    retry_after_seconds: int = 0
+    throttle_pages_remaining: int = 0
+    owasp_tags: tuple[str, ...] = ()
+    hard_swarm_contain: bool = False
 
 
 def aof_tables_init(db: log.DB) -> None:
@@ -489,7 +568,7 @@ def load_verified_blocklist(
 
     if p.is_symlink():
         return _fail_integrity("symlink_rejected")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = -1
     try:
         fd = os.open(str(p), flags)
@@ -498,7 +577,15 @@ def load_verified_blocklist(
             return _fail_integrity("not_regular_file")
         if st.st_size > MAX_BLOCKLIST_BYTES:
             return _fail_integrity("blocklist_oversize")
-        raw = os.read(fd, MAX_BLOCKLIST_BYTES + 1)
+        chunks: list[bytes] = []
+        remaining = MAX_BLOCKLIST_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
     except OSError as exc:
         return _fail_integrity(f"read_error:{type(exc).__name__}")
     finally:
@@ -761,6 +848,232 @@ def _normalize_path_template(path: str) -> str:
     return _ID_SEG_RE.sub("/{param}", norm)
 
 
+def classify_owasp_tags(matched_signals: Iterable[str]) -> tuple[str, ...]:
+    """Map Karak AOF / Keysquid signals to OWASP CRS-equivalent telemetry categories."""
+    tags: list[str] = []
+    for sig in matched_signals:
+        if "sqli_probe" in sig:
+            tags.append("OWASP-CRS:942-SQLI")
+        if "xss_probe" in sig or "svg_or_script_payload" in sig:
+            tags.append("OWASP-CRS:941-XSS")
+        if "path_traversal_probe" in sig:
+            tags.append("OWASP-CRS:930-LFI")
+        if "shell_meta_probe" in sig:
+            tags.append("OWASP-CRS:932-RCE")
+        if "ssti_or_jndi_probe" in sig:
+            tags.append("OWASP-CRS:933-SSTI")
+        if "ssrf_imds_or_cgnat_probe" in sig or "xff_imds_or_cgnat" in sig:
+            tags.append("OWASP-CRS:931-SSRF")
+        if "offensive_ua" in sig or "recon_path" in sig or "graphql_introspection" in sig:
+            tags.append("OWASP-CRS:913-SCANNER")
+        if "header_crlf" in sig or "override_header" in sig or "xff_chain_excessive" in sig:
+            tags.append("OWASP-CRS:920-PROTOCOL")
+        if any(
+            marker in sig
+            for marker in (
+                "ARTEX_THINK_RHYTHM",
+                "SWARM_PATH_ENUM",
+                "SWARM_ERROR_STORM",
+                "SWARM_RACE_BURST",
+                "KEYSQUID_PROBE_SIGNATURE",
+                "KEYSQUID_404_THROTTLE",
+                "HARD_SWARM_CONTAIN",
+            )
+        ):
+            tags.append("OWASP-CRS:949-SWARM")
+        if "BULK_READ_EXFIL_ANOMALY" in sig:
+            tags.append("OWASP-CRS:950-DATA-EXFIL")
+    return tuple(dict.fromkeys(tags))
+
+
+def _analyze_keysquid_probes(
+    *,
+    path: str,
+    query: str,
+    user_agent: str,
+    headers: tuple[tuple[str, str], ...],
+    body_sample: str,
+) -> tuple[bool, bool]:
+    """Check Keysquid probe signatures.
+
+    Returns `(unconditional_or_scoped_match, has_test_email_marker)`.
+    `norma` is strictly scoped to User-Agent, headers, and path (never JSON body names).
+    """
+    hdr_text = "\n".join(f"{k}:{v}" for k, v in headers)
+    scoped_surface = f"{user_agent}\n{path}\n{hdr_text}"
+    full_surface = f"{scoped_surface}\n{query}\n{body_sample[:MAX_BODY_SAMPLE_CHARS]}"
+
+    direct_hit = bool(_KEYSQUID_UNCONDITIONAL_RE.search(full_surface)) or bool(
+        _KEYSQUID_NORMA_RE.search(scoped_surface)
+    )
+    email_surface = f"{query}\n{body_sample[:MAX_BODY_SAMPLE_CHARS]}\n{hdr_text}"
+    has_test_email = bool(_KEYSQUID_TEST_EMAIL_RE.search(email_surface))
+    return direct_hit, has_test_email
+
+
+def _detect_artex_think_rhythm(ts_ms_list: list[int]) -> bool:
+    """Detect ARTEX think-then-act cadence:
+    >=12 requests spaced <=1.5s apart separated by 20-38s think pauses across >=2 cycles.
+    """
+    if len(ts_ms_list) < 24:
+        return False
+    ordered = sorted(ts_ms_list)
+    bursts: list[tuple[int, int, int]] = []
+    b_start = ordered[0]
+    b_end = ordered[0]
+    b_count = 1
+    for ts_ms in ordered[1:]:
+        if ts_ms - b_end <= 1500:
+            b_end = ts_ms
+            b_count += 1
+        else:
+            bursts.append((b_start, b_end, b_count))
+            b_start = ts_ms
+            b_end = ts_ms
+            b_count = 1
+    bursts.append((b_start, b_end, b_count))
+
+    qualifying = [b for b in bursts if b[2] >= 12]
+    if len(qualifying) < 2:
+        return False
+    for idx in range(len(qualifying) - 1):
+        pause_ms = qualifying[idx + 1][0] - qualifying[idx][1]
+        if 20_000 <= pause_ms <= 38_000:
+            return True
+    return False
+
+
+def _nearest_rank_p99(values: list[int]) -> int:
+    if not values:
+        return 0
+    s = sorted(values)
+    idx = min(len(s) - 1, max(0, math.ceil(0.99 * len(s)) - 1))
+    return s[idx]
+
+
+def _check_bulk_read_anomaly_locked(
+    db: log.DB,
+    *,
+    actor_key: str,
+    source_ip: str,
+    now: int,
+    pol: AofPolicy,
+) -> tuple[bool, str]:
+    cutoff = now - pol.bulk_read_window_seconds
+    distinct_objs = int(
+        db.execute(
+            "SELECT COUNT(DISTINCT object_id_hash) FROM aof_read_volume "
+            "WHERE (actor_key=? OR source_ip=?) AND ts>?",
+            (actor_key, source_ip, cutoff),
+        ).fetchone()[0]
+    )
+    if distinct_objs >= pol.bulk_read_distinct_ids_threshold:
+        return True, f"distinct_objects:{distinct_objs}"
+
+    recent_rows = list(
+        reversed(
+            db.execute(
+                "SELECT id, response_bytes FROM aof_read_volume "
+                "WHERE (actor_key=? OR source_ip=?) AND response_bytes>0 AND ts>? "
+                "ORDER BY ts DESC, id DESC LIMIT 2000",
+                (actor_key, source_ip, cutoff),
+            ).fetchall()
+        )
+    )
+    if not recent_rows:
+        return False, ""
+
+    all_actor_rows = list(
+        reversed(
+            db.execute(
+                "SELECT id, response_bytes FROM aof_read_volume "
+                "WHERE (actor_key=? OR source_ip=?) AND response_bytes>0 "
+                "ORDER BY ts DESC, id DESC LIMIT 4000",
+                (actor_key, source_ip),
+            ).fetchall()
+        )
+    )
+    actor_vals = [int(r[1]) for r in all_actor_rows]
+    recent_ids = {int(r[0]) for r in recent_rows}
+
+    # Check latest 1..3 responses in window against preceding baseline (>=10 samples).
+    for k in (1, 2, 3):
+        if len(actor_vals) - k >= 10:
+            tail_rows = all_actor_rows[-k:]
+            if not any(int(r[0]) in recent_ids for r in tail_rows):
+                continue
+            baseline = actor_vals[:-k]
+            p99 = _nearest_rank_p99(baseline)
+            tail_max = max(int(r[1]) for r in tail_rows)
+            if p99 > 0 and float(tail_max) >= float(p99) * pol.bulk_read_p99_multiplier:
+                return True, f"p99_bytes:{tail_max}/{p99}"
+
+    # Fallback: if actor has <10 prior rows, compare against global historical baseline.
+    if len(actor_vals) < 11:
+        global_rows = list(
+            reversed(
+                db.execute(
+                    "SELECT id, response_bytes FROM aof_read_volume "
+                    "WHERE response_bytes>0 ORDER BY ts DESC, id DESC LIMIT 4000"
+                ).fetchall()
+            )
+        )
+        baseline_global = [int(r[1]) for r in global_rows if int(r[0]) not in recent_ids]
+        if len(baseline_global) >= 10:
+            p99 = _nearest_rank_p99(baseline_global)
+            recent_max = max(int(r[1]) for r in recent_rows)
+            if p99 > 0 and float(recent_max) >= float(p99) * pol.bulk_read_p99_multiplier:
+                return True, f"global_p99_bytes:{recent_max}/{p99}"
+
+    return False, ""
+
+
+def check_bulk_read_anomaly(
+    db: log.DB,
+    *,
+    actor_key: str,
+    source_ip: str,
+    now: int,
+    policy: AofPolicy | None = None,
+) -> tuple[bool, str]:
+    """Inspect aof_read_volume for >=500 distinct objects/300s or >=5x p99 bytes on 200 OK reads."""
+    pol = policy if policy is not None else AofPolicy()
+    if not _is_valid_clock(now):
+        return False, "invalid_clock"
+    canon_ip, _ = canonical_ip_and_cidr(source_ip)
+    ip_val = canon_ip or source_ip
+    aof_tables_init(db)
+    return _check_bulk_read_anomaly_locked(
+        db,
+        actor_key=actor_key,
+        source_ip=ip_val,
+        now=now,
+        pol=pol,
+    )
+
+
+def get_keysquid_streak(db: log.DB, source_ip: str) -> dict[str, int | None] | None:
+    """Return current Keysquid 404 streak & throttle state for an IP (or None if unseen)."""
+    canon_ip, _ = canonical_ip_and_cidr(source_ip)
+    if canon_ip is None:
+        return None
+    aof_tables_init(db)
+    row = db.execute(
+        "SELECT consec_404, throttle_pages_remaining, retry_after_until, last_status, updated_at "
+        "FROM aof_keysquid_streaks WHERE subject_key=?",
+        (f"ip:{canon_ip}",),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "consec_404": int(row[0]),
+        "throttle_pages_remaining": int(row[1]),
+        "retry_after_until": int(row[2]),
+        "last_status": int(row[3]) if row[3] is not None else None,
+        "updated_at": int(row[4]),
+    }
+
+
 def _record_rate_and_check(
     db: log.DB,
     scope_key: str,
@@ -958,6 +1271,19 @@ def evaluate_request(
     _bump_stage(sig_stage)
     matched_signals.extend(sig_hits)
 
+    # 2b. Keysquid probe signature check (`norma` strictly scoped to UA/headers/paths).
+    ks_probe_direct, ks_has_test_email = _analyze_keysquid_probes(
+        path=event.path,
+        query=event.query,
+        user_agent=event.user_agent,
+        headers=headers,
+        body_sample=event.body_sample,
+    )
+    if ks_probe_direct:
+        score += 55
+        _bump_stage("PROBE")
+        matched_signals.append("KEYSQUID_PROBE_SIGNATURE")
+
     # 3. Corroborated AWS WAF signals (never reduces score!).
     waf_score, waf_stage, waf_hits = _score_waf_signals(event.waf_signals)
     score += waf_score
@@ -965,14 +1291,57 @@ def evaluate_request(
     matched_signals.extend(waf_hits)
 
     now = event.ts
+    event_ts_ms = (
+        event.ts_ms
+        if (type(event.ts_ms) is int and 0 <= event.ts_ms < 2**63)
+        else now * 1000
+    )
+    actor_key = f"actor:{event.actor}" if event.actor else subject_key
     rate_exceeded_scopes: list[str] = []
     concurrency_exceeded_scope = ""
     lease_id: str | None = None
+    retry_after_seconds = 0
+    throttle_pages_remaining = 0
+    hard_swarm_contain = False
+    keysquid_throttle_active = False
 
     try:
         with db:
             db.execute("BEGIN IMMEDIATE")
             aof_tables_init(db)
+
+            # 3b. Keysquid consecutive-404 throttle / 1600 hard containment check.
+            ks_row = db.execute(
+                "SELECT consec_404, throttle_pages_remaining, retry_after_until "
+                "FROM aof_keysquid_streaks WHERE subject_key=?",
+                (subject_key,),
+            ).fetchone()
+            if ks_row is not None:
+                ks_consec = int(ks_row[0])
+                ks_pages = int(ks_row[1])
+                ks_until = int(ks_row[2])
+                if ks_consec >= pol.consecutive_404_contain:
+                    hard_swarm_contain = True
+                    score = 100
+                    _bump_stage("EXPLOIT")
+                    matched_signals.append("HARD_SWARM_CONTAIN")
+                elif ks_pages > 0 or now < ks_until:
+                    keysquid_throttle_active = True
+                    next_pages = max(0, ks_pages - 1) if ks_pages > 0 else 0
+                    rem_window = max(0, ks_until - now)
+                    retry_after_seconds = (
+                        max(pol.throttle_retry_after_seconds, rem_window)
+                        if ks_pages > 0
+                        else max(1, rem_window)
+                    )
+                    throttle_pages_remaining = next_pages
+                    if pol.mode == AofMode.ENFORCE:
+                        db.execute(
+                            "UPDATE aof_keysquid_streaks SET throttle_pages_remaining=?, updated_at=? "
+                            "WHERE subject_key=?",
+                            (next_pages, now, subject_key),
+                        )
+                    matched_signals.append("KEYSQUID_404_THROTTLE")
 
             # 4. Behavioral sequence & IP-rotation cluster correlation.
             prev_row = db.execute(
@@ -1092,6 +1461,109 @@ def evaluate_request(
                             score += 35
                             matched_signals.append(f"ADAPTIVE_RETRY_CADENCE:robotic_cadence:cv={cv:.2f}")
 
+            # 4b. Keysquid swarm detectors (ARTEX think rhythm, path enum, error storm, race burst, email+burst, bulk read).
+            cadence_cutoff_ms = event_ts_ms - 600_000
+            cad_rows = list(
+                reversed(
+                    db.execute(
+                        "SELECT ts_ms FROM aof_request_cadence "
+                        "WHERE (subject_key=? OR (cluster_id!='' AND cluster_id=?)) AND ts_ms>=? "
+                        "ORDER BY ts_ms DESC, id DESC LIMIT 2000",
+                        (subject_key, cluster_id, cadence_cutoff_ms),
+                    ).fetchall()
+                )
+            )
+            cad_list = [int(r[0]) for r in cad_rows] + [event_ts_ms]
+            if _detect_artex_think_rhythm(cad_list):
+                _bump_stage("PROBE")
+                score += 60
+                matched_signals.append("ARTEX_THINK_RHYTHM")
+            db.execute(
+                "INSERT INTO aof_request_cadence(subject_key, cluster_id, ts_ms) VALUES(?,?,?)",
+                (subject_key, cluster_id, event_ts_ms),
+            )
+            db.execute(
+                "DELETE FROM aof_request_cadence WHERE ts_ms<?",
+                (cadence_cutoff_ms,),
+            )
+
+            swarm_cutoff = now - 60
+            other_paths_cnt = int(
+                db.execute(
+                    "SELECT COUNT(DISTINCT normalized_path) FROM aof_sequence_events "
+                    "WHERE (subject_key=? OR (cluster_id!='' AND cluster_id=?)) "
+                    "AND ts>? AND normalized_path!=?",
+                    (subject_key, cluster_id, swarm_cutoff, norm_path),
+                ).fetchone()[0]
+            )
+            if (other_paths_cnt + 1) >= 100:
+                _bump_stage("PROBE")
+                score += 55
+                matched_signals.append("SWARM_PATH_ENUM")
+
+            err_storm_cnt = int(
+                db.execute(
+                    "SELECT COUNT(*) FROM aof_sequence_events "
+                    "WHERE (subject_key=? OR (cluster_id!='' AND cluster_id=?)) "
+                    "AND status_code>=400 AND ts>?",
+                    (subject_key, cluster_id, swarm_cutoff),
+                ).fetchone()[0]
+            ) + (1 if (event.status_code is not None and event.status_code >= 400) else 0)
+            if err_storm_cnt >= 50:
+                _bump_stage("PROBE")
+                score += 55
+                matched_signals.append("SWARM_ERROR_STORM")
+
+            active_ip_leases = int(
+                db.execute(
+                    "SELECT COUNT(*) FROM aof_concurrency_leases "
+                    "WHERE scope_key=? AND expires_at>?",
+                    (f"ip:{canonical_ip}", now),
+                ).fetchone()[0]
+            )
+            same_sec_same_path = int(
+                db.execute(
+                    "SELECT COUNT(*) FROM aof_sequence_events "
+                    "WHERE (subject_key=? OR (cluster_id!='' AND cluster_id=?)) "
+                    "AND normalized_path=? AND ts=?",
+                    (subject_key, cluster_id, norm_path, now),
+                ).fetchone()[0]
+            )
+            if (
+                (type(event.in_flight_count) is int and event.in_flight_count >= 32)
+                or (active_ip_leases + 1) >= 32
+                or (same_sec_same_path + 1) >= 32
+            ):
+                _bump_stage("EXPLOIT")
+                score += 65
+                matched_signals.append("SWARM_RACE_BURST")
+
+            if ks_has_test_email and not ks_probe_direct:
+                burst_10s = int(
+                    db.execute(
+                        "SELECT COUNT(*) FROM aof_sequence_events "
+                        "WHERE (subject_key=? OR (cluster_id!='' AND cluster_id=?)) AND ts>=?",
+                        (subject_key, cluster_id, now - 10),
+                    ).fetchone()[0]
+                ) + 1
+                burst_60s = len(recent_rows) + 1
+                if burst_10s >= 5 or burst_60s >= 15:
+                    _bump_stage("PROBE")
+                    score += 55
+                    matched_signals.append("KEYSQUID_PROBE_SIGNATURE")
+
+            bulk_hit, _bulk_detail = _check_bulk_read_anomaly_locked(
+                db,
+                actor_key=actor_key,
+                source_ip=canonical_ip,
+                now=now,
+                pol=pol,
+            )
+            if bulk_hit:
+                _bump_stage("EXPLOIT")
+                score += 60
+                matched_signals.append("BULK_READ_EXFIL_ANOMALY")
+
             # 5. Multi-dimensional sliding-window rate limits.
             rp = pol.rate_policy
             rate_checks: list[tuple[str, int]] = [
@@ -1115,9 +1587,11 @@ def evaluate_request(
             if rate_exceeded_scopes:
                 score += 40
 
-            # 6. Persist sequence event & actor/cluster state.
+            # 6. Persist sequence event & actor/cluster state (+ bounded retention pruning).
             merged_stage = stage if _STAGE_ORDER[stage] >= _STAGE_ORDER[prior_best_stage] else prior_best_stage
             capped_score = min(100, score)
+            seq_prune_cut = now - max(pol.rate_policy.window_seconds, pol.mutation_window_seconds, 3600)
+            db.execute("DELETE FROM aof_sequence_events WHERE ts < ?", (seq_prune_cut,))
             db.execute(
                 "INSERT INTO aof_sequence_events("
                 "subject_key, cluster_id, normalized_path, raw_path, stage, payload_hash, status_code, ts"
@@ -1149,7 +1623,16 @@ def evaluate_request(
                 )
 
             # 7. Decide verdict & acquire concurrency lease on ALLOW.
-            if capped_score >= pol.block_score_threshold or bool(bl_hits):
+            if pol.mode == AofMode.PASSIVE_CLASSIFY:
+                verdict = AofVerdict.ALLOW
+                retry_after_seconds = 0
+                throttle_pages_remaining = 0
+                hard_swarm_contain = False
+            elif hard_swarm_contain or bool(bl_hits):
+                verdict = AofVerdict.BLOCK
+            elif keysquid_throttle_active and sig_score == 0 and waf_score == 0 and not ks_probe_direct:
+                verdict = AofVerdict.RATE_LIMIT
+            elif capped_score >= pol.block_score_threshold:
                 verdict = AofVerdict.BLOCK
             elif capped_score >= pol.hold_score_threshold:
                 verdict = AofVerdict.HOLD
@@ -1172,7 +1655,7 @@ def evaluate_request(
                     else:
                         lease_id = lid
 
-            if verdict in {AofVerdict.BLOCK, AofVerdict.HOLD}:
+            if pol.mode == AofMode.ENFORCE and verdict in {AofVerdict.BLOCK, AofVerdict.HOLD}:
                 _record_confirmed_indicator(
                     db,
                     canonical_ip,
@@ -1195,9 +1678,14 @@ def evaluate_request(
         )
 
     dedup_signals = tuple(dict.fromkeys(matched_signals))
+    owasp_tags = classify_owasp_tags(dedup_signals)
     reason = dedup_signals[0] if dedup_signals else "clean"
-    blocked = verdict in {AofVerdict.BLOCK, AofVerdict.HOLD, AofVerdict.RATE_LIMIT}
-    hold_triggered = verdict in {AofVerdict.BLOCK, AofVerdict.HOLD}
+    blocked = pol.mode == AofMode.ENFORCE and verdict in {
+        AofVerdict.BLOCK,
+        AofVerdict.HOLD,
+        AofVerdict.RATE_LIMIT,
+    }
+    hold_triggered = pol.mode == AofMode.ENFORCE and verdict in {AofVerdict.BLOCK, AofVerdict.HOLD}
 
     if hold_triggered:
         point = "desk" if event.mcp_tool_name else "uplink"
@@ -1281,6 +1769,10 @@ def evaluate_request(
         hold_triggered=hold_triggered,
         lease_id=lease_id,
         governance_notice=gov_notice,
+        retry_after_seconds=retry_after_seconds,
+        throttle_pages_remaining=throttle_pages_remaining,
+        owasp_tags=owasp_tags,
+        hard_swarm_contain=hard_swarm_contain,
     )
 
 
@@ -1292,11 +1784,14 @@ def record_response_feedback(
     *,
     lease_id: str | None = None,
     alarm: Callable[[str], None] | None = None,
+    response_bytes: int = 0,
+    object_ids: Iterable[str] = (),
 ) -> None:
-    """Record post-response HTTP status feedback for 4xx/adaptive-retry tracking
+    """Record post-response HTTP status feedback for 4xx/adaptive-retry tracking,
+    Keysquid 404 streak state machine, 200 OK bulk read-exfil volume tracking,
     and deterministically release any acquired concurrency lease.
     """
-    _ = policy
+    pol = policy if policy is not None else AofPolicy()
     if lease_id is not None:
         release_concurrency_lease(db, lease_id)
     if not isinstance(event, AofRequestEvent) or not _is_valid_clock(event.ts):
@@ -1307,11 +1802,25 @@ def record_response_feedback(
     if canonical_ip is None:
         return
     subject_key = f"ip:{canonical_ip}"
+    actor_key = f"actor:{event.actor}" if event.actor else subject_key
     cluster_id = _compute_cluster_id(event.ja3, event.ja4, event.user_agent, event.session_id)
     norm_path = _normalize_path_template(event.path)
     payload_hash = hashlib.sha256(
         f"{event.method.upper()}|{event.path}|{event.query}|{event.body_sample[:MAX_BODY_SAMPLE_CHARS]}|{event.user_agent}".encode("utf-8")
     ).hexdigest()[:24]
+    safe_bytes = response_bytes if (type(response_bytes) is int and response_bytes > 0) else 0
+    clean_obj_ids: list[str] = []
+    if object_ids is not None:
+        for oid in object_ids:
+            if len(clean_obj_ids) >= MAX_OBJECT_IDS_PER_FEEDBACK:
+                break
+            s_oid = str(oid).strip()
+            if s_oid:
+                clean_obj_ids.append(s_oid)
+    now = event.ts
+    hard_contain_alarm = False
+    bulk_alarm_detail = ""
+
     try:
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -1332,11 +1841,114 @@ def record_response_feedback(
                     "INSERT INTO aof_sequence_events("
                     "subject_key, cluster_id, normalized_path, raw_path, stage, payload_hash, status_code, ts"
                     ") VALUES(?,?,?,?,?,?,?,?)",
-                    (subject_key, cluster_id, norm_path, event.path[:512], "NONE", payload_hash, status_code, event.ts),
+                    (subject_key, cluster_id, norm_path, event.path[:512], "NONE", payload_hash, status_code, now),
                 )
+
+            # Keysquid consecutive-404 state machine:
+            # - 2xx/3xx resets consec_404=0 (clearing throttle only after retry_after_until)
+            # - 401/403 preserve streak without incrementing
+            # - 404 increments consec_404 -> >=400 arm throttle_pages>=2 & retry_after_until=now+120
+            #                             -> >=1600 HARD_SWARM_CONTAIN
+            ks_row = db.execute(
+                "SELECT consec_404, throttle_pages_remaining, retry_after_until "
+                "FROM aof_keysquid_streaks WHERE subject_key=?",
+                (subject_key,),
+            ).fetchone()
+            consec_404 = int(ks_row[0]) if ks_row is not None else 0
+            throttle_pages = int(ks_row[1]) if ks_row is not None else 0
+            retry_until = int(ks_row[2]) if ks_row is not None else 0
+
+            if 200 <= status_code < 400:
+                consec_404 = 0
+                if now >= retry_until:
+                    throttle_pages = 0
+                    retry_until = 0
+            elif status_code in (401, 403):
+                pass
+            elif status_code == 404:
+                consec_404 += 1
+                if consec_404 >= pol.consecutive_404_contain:
+                    throttle_pages = 0
+                    retry_until = max(retry_until, now + 3600)
+                    if pol.mode == AofMode.ENFORCE:
+                        _record_confirmed_indicator(
+                            db,
+                            canonical_ip,
+                            f"HARD_SWARM_CONTAIN:consec_404={consec_404}",
+                            now,
+                        )
+                    hard_contain_alarm = True
+                elif consec_404 >= pol.consecutive_404_throttle:
+                    if consec_404 == pol.consecutive_404_throttle or (
+                        throttle_pages == 0 and now >= retry_until
+                    ):
+                        throttle_pages = max(throttle_pages, pol.throttle_min_pages)
+                        retry_until = max(retry_until, now + pol.throttle_retry_after_seconds)
+
+            db.execute(
+                "INSERT INTO aof_keysquid_streaks("
+                "subject_key, consec_404, throttle_pages_remaining, retry_after_until, last_status, updated_at"
+                ") VALUES(?,?,?,?,?,?) "
+                "ON CONFLICT(subject_key) DO UPDATE SET "
+                "consec_404=excluded.consec_404, "
+                "throttle_pages_remaining=excluded.throttle_pages_remaining, "
+                "retry_after_until=excluded.retry_after_until, "
+                "last_status=excluded.last_status, "
+                "updated_at=excluded.updated_at",
+                (subject_key, consec_404, throttle_pages, retry_until, status_code, now),
+            )
+
+            # Silent 200 OK bulk read-exfil volume tracking (+ bounded retention pruning).
+            if status_code == 200 and (clean_obj_ids or safe_bytes > 0):
+                vol_prune_cut = now - max(pol.bulk_read_window_seconds * 4, 86400)
+                db.execute("DELETE FROM aof_read_volume WHERE ts < ?", (vol_prune_cut,))
+                if clean_obj_ids:
+                    rows_to_insert = [
+                        (
+                            actor_key,
+                            event.session_id[:128],
+                            canonical_ip,
+                            hashlib.sha256(oid.encode("utf-8")).hexdigest()[:24],
+                            safe_bytes if idx == 0 else 0,
+                            now,
+                        )
+                        for idx, oid in enumerate(clean_obj_ids)
+                    ]
+                    db.executemany(
+                        "INSERT INTO aof_read_volume("
+                        "actor_key, session_id, source_ip, object_id_hash, response_bytes, ts"
+                        ") VALUES(?,?,?,?,?,?)",
+                        rows_to_insert,
+                    )
+                else:
+                    fallback_oid = hashlib.sha256(
+                        f"{event.path}?{event.query}".encode("utf-8")
+                    ).hexdigest()[:24]
+                    db.execute(
+                        "INSERT INTO aof_read_volume("
+                        "actor_key, session_id, source_ip, object_id_hash, response_bytes, ts"
+                        ") VALUES(?,?,?,?,?,?)",
+                        (actor_key, event.session_id[:128], canonical_ip, fallback_oid, safe_bytes, now),
+                    )
+                bulk_hit, bulk_detail = _check_bulk_read_anomaly_locked(
+                    db,
+                    actor_key=actor_key,
+                    source_ip=canonical_ip,
+                    now=now,
+                    pol=pol,
+                )
+                if bulk_hit:
+                    bulk_alarm_detail = bulk_detail
     except sqlite3.Error:
         if alarm is not None:
             alarm("AOF_STORE_DOWN")
+        return
+
+    if alarm is not None and pol.mode == AofMode.ENFORCE:
+        if hard_contain_alarm:
+            alarm(f"AOF_HARD_SWARM_CONTAIN:{canonical_ip}")
+        if bulk_alarm_detail:
+            alarm(f"AOF_BULK_READ_EXFIL:{canonical_ip}:{bulk_alarm_detail}")
 
 
 def record_mcp_probe(

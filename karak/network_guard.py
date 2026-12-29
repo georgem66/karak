@@ -14,6 +14,7 @@ from __future__ import annotations
 import fnmatch
 import io
 import ipaddress
+import json
 import math
 import posixpath
 import re
@@ -23,12 +24,13 @@ import struct
 import subprocess
 import zipfile
 import zlib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
+import httpcore
 import httpx
 
 from karak import ai_guard, ports
@@ -117,6 +119,88 @@ _MASK_PREFIX = "__masked__"
 
 _ALLOWED_ZIP_METHODS = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 _SYMLINK_MODE = stat.S_IFLNK  # 0o120000
+
+# Immutable finite registries for authoritative Tier-1 feeds and RIR RDAP hosts.
+# Keeps AssetGate._RESERVED_TLDS and ai_guard._SENSITIVE_TLDS strictly untouched
+# while permitting pinned authoritative endpoints (e.g., www.cisa.gov) in SafeHttpClient.
+PINNED_TIER1_ENDPOINTS: frozenset[str] = frozenset({
+    "www.cisa.gov",
+    "crt.sh",
+    "mb-api.abuse.ch",
+    "threatfox-api.abuse.ch",
+    "feodotracker.abuse.ch",
+    "urlhaus-api.abuse.ch",
+    "urlhaus.abuse.ch",
+    "api.osv.dev",
+    "api.first.org",
+    "api.abuseipdb.com",
+})
+
+PINNED_RIR_RDAP_HOSTS: frozenset[str] = frozenset({
+    "rdap.arin.net",
+    "rdap.db.ripe.net",
+    "rdap.apnic.net",
+    "rdap.lacnic.net",
+    "rdap.afrinic.net",
+    "rdap.iana.org",
+    "data.iana.org",
+})
+
+_AUTHORITATIVE_PINNED_HOSTS: frozenset[str] = PINNED_TIER1_ENDPOINTS | PINNED_RIR_RDAP_HOSTS
+_SAFE_HTTP_DEFAULT_MAX_BYTES = 16 * 1024 * 1024
+_SAFE_HTTP_MAX_BYTES_CAP = 16 * 1024 * 1024
+_SAFE_HTTP_DEFAULT_MAX_RATIO = 20.0
+_SAFE_HTTP_MAX_REDIRECTS_CAP = 2
+_SAFE_HTTP_MIN_RATIO_BYTES = 1024
+_SENSITIVE_REDIRECT_HEADERS = frozenset({
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "x-goog-api-key",
+    "x-auth-token",
+    "auth-key",
+    "api-key",
+    "key",
+    "cookie",
+})
+
+
+class NetworkBlockedError(PermissionError):
+    """Raised when SafeHttpClient or AssetGatedNetworkBackend blocks a target or resolved IP."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
+
+
+class ResponseTooLargeError(ValueError):
+    """Raised when an HTTP response exceeds the configured streaming byte cap."""
+
+
+class DecompressionBombError(ValueError):
+    """Raised when a compressed HTTP response exceeds the decompression ratio or size cap."""
+
+
+@dataclass(frozen=True)
+class SafeHttpResponse:
+    """Bounded, SSRF-verified HTTP response returned by SafeHttpClient."""
+
+    url: str
+    status_code: int
+    headers: dict[str, str]
+    content: bytes
+    final_url: str
+    redirect_count: int = 0
+
+    @property
+    def text(self) -> str:
+        return self.content.decode("utf-8", errors="replace")
+
+    def json(self) -> Any:
+        return json.loads(self.content.decode("utf-8"))
+
+    def header(self, name: str, default: str = "") -> str:
+        return self.headers.get(name.lower(), default)
 
 
 @dataclass(frozen=True)
@@ -894,7 +978,32 @@ class HostNetworkWatch:
                 extra_key = f"{snap.protocol}:{snap.family}:{snap.interface}:{snap.port}"
                 issues[extra_key] = "UNAPPROVED_LISTENER"
 
+        for llm_key, llm_reason in HostNetworkWatch.detect_exposed_local_llm_ports(observed, baseline).items():
+            issues[llm_key] = llm_reason
+
         return issues
+
+    @staticmethod
+    def detect_exposed_local_llm_ports(
+        observed: tuple[ListenerSnapshot, ...],
+        baseline: dict[str, ports.Binding] | None = None,
+    ) -> dict[str, str]:
+        """Flag local LLM inference daemons (Ollama/vLLM/LM Studio) bound to public wildcard interfaces."""
+        llm_ports = {11434: "ollama", 8000: "vllm", 1234: "lmstudio", 8080: "llama_cpp"}
+        allowed_wildcards = {
+            (b.protocol, b.family, b.port)
+            for b in (baseline or {}).values()
+            if b.interface in _WILDCARD_IFACES
+        }
+        exposed: dict[str, str] = {}
+        for snap in observed:
+            svc = llm_ports.get(snap.port)
+            if svc is None:
+                continue
+            if snap.interface in _WILDCARD_IFACES and (snap.protocol, snap.family, snap.port) not in allowed_wildcards:
+                key = f"{snap.protocol}:{snap.family}:{snap.interface}:{snap.port}"
+                exposed[key] = f"EXPOSED_LOCAL_LLM_PORT:{svc}:{snap.port}"
+        return exposed
 
     @staticmethod
     def probe_registered_service(
@@ -1051,40 +1160,31 @@ class HostNetworkWatch:
                 transport=transport,
             ) as client:
                 with client.stream("GET", target_url, **stream_kwargs) as resp:
-                    cl_raw = resp.headers.get("content-length")
-                    if cl_raw is not None:
-                        try:
-                            if int(cl_raw) > bounded_bytes:
-                                return ServicePosture(
-                                    url=url,
-                                    reachable=False,
-                                    status_code=resp.status_code,
-                                    security_headers_missing=(),
-                                    error="response_exceeds_max_bytes",
-                                    feed_gap=True,
-                                )
-                        except ValueError:
-                            return ServicePosture(
-                                url=url,
-                                reachable=False,
-                                status_code=resp.status_code,
-                                security_headers_missing=(),
-                                error="invalid_content_length",
-                                feed_gap=True,
-                            )
-
-                    total_read = 0
-                    for chunk in resp.iter_bytes():
-                        total_read += len(chunk)
-                        if total_read > bounded_bytes:
-                            return ServicePosture(
-                                url=url,
-                                reachable=False,
-                                status_code=resp.status_code,
-                                security_headers_missing=(),
-                                error="response_exceeds_max_bytes",
-                                feed_gap=True,
-                            )
+                    try:
+                        _read_bounded_response_body(
+                            resp,
+                            max_bytes=bounded_bytes,
+                            max_decompression_ratio=_SAFE_HTTP_DEFAULT_MAX_RATIO,
+                        )
+                    except ResponseTooLargeError as exc:
+                        err_code = "invalid_content_length" if "invalid_content_length" in str(exc) else "response_exceeds_max_bytes"
+                        return ServicePosture(
+                            url=url,
+                            reachable=False,
+                            status_code=resp.status_code,
+                            security_headers_missing=(),
+                            error=err_code,
+                            feed_gap=True,
+                        )
+                    except DecompressionBombError:
+                        return ServicePosture(
+                            url=url,
+                            reachable=False,
+                            status_code=resp.status_code,
+                            security_headers_missing=(),
+                            error="response_exceeds_max_bytes",
+                            feed_gap=True,
+                        )
 
                     lower_headers = {k.lower(): v for k, v in resp.headers.items()}
                     missing = tuple(h for h in expected_headers if h not in lower_headers)
@@ -1483,3 +1583,545 @@ class SafeArchiveInspector:
                 return True, "ok", tuple(validated_names)
         except (zipfile.BadZipFile, zlib.error, EOFError, struct.error, RuntimeError, NotImplementedError):
             return False, "invalid_zip_archive", ()
+
+
+def _normalize_pinned_hosts(pinned_hosts: Iterable[str]) -> frozenset[str]:
+    cleaned: set[str] = set()
+    for raw in pinned_hosts:
+        if type(raw) is not str:
+            raise ValueError("pinned_hosts entries must be str")
+        host = raw.strip().lower().rstrip(".")
+        if not host or _has_control_or_space(host) or not _validate_hostname(host):
+            raise ValueError(f"invalid_pinned_host:{raw!r}")
+        cleaned.add(host)
+    return frozenset(cleaned)
+
+
+def _is_loopback_host_or_ip(host: str, ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address | None) -> bool:
+    if ip_obj is not None:
+        return ip_obj.is_loopback and not _is_imds_or_cgnat(ip_obj)
+    return host == "localhost"
+
+
+def _validate_target_and_ips(
+    target: str,
+    *,
+    gate: AssetGate,
+    block_rules: tuple[AssetRule, ...] = (),
+    allow_rules: tuple[AssetRule, ...] = (),
+    resolved_ips: tuple[str, ...] = (),
+    allow_local_loopback: bool = False,
+    pinned_hosts: frozenset[str] = frozenset(),
+) -> tuple[bool, str]:
+    """Validate URL/host + resolved IPs against AssetGate and optional immutable pinned hosts."""
+    cand, parse_reason = _parse_candidate(target)
+    if cand is None:
+        return False, parse_reason
+
+    if cand.host in _IMDS_HOSTS or (cand.ip is not None and _is_imds_or_cgnat(cand.ip)):
+        return False, "imds_or_cgnat_blocked"
+
+    resolved_objs: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    for raw_ip in resolved_ips:
+        if type(raw_ip) is not str:
+            return False, "invalid_resolved_ip"
+        ip_obj = _parse_ip_safe(raw_ip)
+        if ip_obj is None:
+            return False, "invalid_resolved_ip"
+        if _is_imds_or_cgnat(ip_obj):
+            return False, "dns_rebinding_imds_or_cgnat"
+        resolved_objs.append(ip_obj)
+
+    if pinned_hosts:
+        if cand.ip is not None or cand.host not in pinned_hosts:
+            return False, "host_not_in_pinned_set"
+        if cand.is_url and cand.scheme != "https":
+            return False, "pinned_endpoint_requires_https"
+        for ip_obj in resolved_objs:
+            if not ip_obj.is_global or ip_obj.is_multicast or ip_obj.is_loopback or ip_obj.is_private:
+                return False, "dns_rebinding_non_global_ip"
+        all_block_rules = gate.default_block_rules + tuple(block_rules)
+        for rule in all_block_rules:
+            ok_rule, r_reason = _validate_rule(rule, expected_action="block")
+            if not ok_rule:
+                return False, f"invalid_rule:{r_reason}"
+            if rule.enabled and _rule_matches(rule, cand, tuple(resolved_objs)):
+                return False, f"blocked_by_rule:{rule.kind}"
+        if cand.host in _AUTHORITATIVE_PINNED_HOSTS:
+            # Authoritative finite registry entry (e.g., www.cisa.gov) verified HTTPS + global IPs.
+            return True, "pinned_authoritative_ok"
+
+    return gate.evaluate(
+        target,
+        block_rules=block_rules,
+        allow_rules=allow_rules,
+        resolved_ips=tuple(ip.compressed for ip in resolved_objs),
+        allow_local_loopback=allow_local_loopback,
+    )
+
+
+class AssetGatedNetworkBackend(httpcore.SyncBackend):
+    """DNS-pinned SSRF-safe httpcore SyncBackend validating every resolved IP before connect()."""
+
+    def __init__(
+        self,
+        *,
+        gate: AssetGate | None = None,
+        block_rules: tuple[AssetRule, ...] = (),
+        allow_rules: tuple[AssetRule, ...] = (),
+        allow_local_loopback: bool = False,
+        pinned_hosts: frozenset[str] = frozenset(),
+        resolver: Callable[[str, int], list[Any]] | None = None,
+        connector: Callable[
+            [tuple[str, int], float | None, tuple[str, int] | None], socket.socket
+        ]
+        | None = None,
+    ) -> None:
+        super().__init__()
+        self.gate = gate if gate is not None else AssetGate()
+        self.block_rules = tuple(block_rules)
+        self.allow_rules = tuple(allow_rules)
+        self.allow_local_loopback = bool(allow_local_loopback)
+        self.pinned_hosts = _normalize_pinned_hosts(pinned_hosts)
+        self._resolver = resolver
+        self._connector = connector
+
+    def _resolve_ips(self, clean_host: str, port: int) -> tuple[str, ...]:
+        literal_ip = _parse_ip_safe(clean_host)
+        if literal_ip is not None:
+            return (literal_ip.compressed,)
+        try:
+            if self._resolver is not None:
+                infos = self._resolver(clean_host, port)
+            else:
+                infos = socket.getaddrinfo(clean_host, port, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise NetworkBlockedError(f"dns_resolution_failed:{type(exc).__name__}") from exc
+
+        ips: list[str] = []
+        seen: set[str] = set()
+        for info in infos:
+            sockaddr = info[4] if isinstance(info, (tuple, list)) and len(info) >= 5 else None
+            if sockaddr and isinstance(sockaddr[0], str):
+                ip_str = sockaddr[0].split("%", 1)[0]
+                if ip_str and ip_str not in seen:
+                    seen.add(ip_str)
+                    ips.append(ip_str)
+        if not ips:
+            raise NetworkBlockedError("dns_resolution_empty")
+        return tuple(ips)
+
+    def resolve_and_validate(self, host: str, port: int) -> tuple[str, ...]:
+        if type(host) is not str or not host or _has_control_or_space(host):
+            raise NetworkBlockedError("invalid_host")
+        if type(port) is not int or isinstance(port, bool) or not (1 <= port <= 65535):
+            raise NetworkBlockedError("invalid_port")
+
+        clean_host = host.strip("[]").lower().rstrip(".")
+        if not clean_host:
+            raise NetworkBlockedError("invalid_host")
+
+        resolved_ips = self._resolve_ips(clean_host, port)
+        ip_literal = _parse_ip_safe(clean_host)
+        is_loopback = _is_loopback_host_or_ip(clean_host, ip_literal)
+        scheme = "http" if (self.allow_local_loopback and is_loopback) else "https"
+        host_fmt = (
+            f"[{ip_literal.compressed}]"
+            if isinstance(ip_literal, ipaddress.IPv6Address)
+            else clean_host
+        )
+        candidate_url = f"{scheme}://{host_fmt}:{port}/"
+
+        allowed, reason = _validate_target_and_ips(
+            candidate_url,
+            gate=self.gate,
+            block_rules=self.block_rules,
+            allow_rules=self.allow_rules,
+            resolved_ips=resolved_ips,
+            allow_local_loopback=self.allow_local_loopback,
+            pinned_hosts=self.pinned_hosts,
+        )
+        if not allowed:
+            raise NetworkBlockedError(reason)
+
+        # Defense-in-depth: double-check every unwrapped resolved IP before socket connect().
+        validated_ips: list[str] = []
+        for raw_ip in resolved_ips:
+            ip_obj = _parse_ip_safe(raw_ip)
+            if ip_obj is None or _is_imds_or_cgnat(ip_obj):
+                raise NetworkBlockedError("dns_rebinding_imds_or_cgnat")
+            if self.allow_local_loopback and is_loopback:
+                if not ip_obj.is_loopback:
+                    raise NetworkBlockedError("dns_rebinding_non_loopback_ip")
+            else:
+                if not ip_obj.is_global or ip_obj.is_multicast or ip_obj.is_private or ip_obj.is_loopback:
+                    raise NetworkBlockedError("dns_rebinding_non_global_ip")
+            validated_ips.append(ip_obj.compressed)
+        return tuple(validated_ips)
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore.NetworkStream:
+        validated_ips = self.resolve_and_validate(host, port)
+        last_err: Exception | None = None
+        for ip_addr in validated_ips:
+            try:
+                if self._connector is not None:
+                    src = None if local_address is None else (local_address, 0)
+                    sock = self._connector((ip_addr, port), timeout, src)
+                    if socket_options:
+                        for opt in socket_options:
+                            sock.setsockopt(*opt)
+                    return httpcore._backends.sync.SyncStream(sock)  # type: ignore[attr-defined]
+                return super().connect_tcp(
+                    ip_addr,
+                    port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except (OSError, httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                last_err = exc
+                continue
+        if last_err is not None:
+            raise last_err
+        raise NetworkBlockedError("no_connectable_ip")
+
+    def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore.NetworkStream:
+        raise NetworkBlockedError("unix_socket_blocked")
+
+
+class _AssetGatedHTTPTransport(httpx.HTTPTransport):
+    """httpx.HTTPTransport backed by httpcore.ConnectionPool + AssetGatedNetworkBackend."""
+
+    def __init__(
+        self,
+        *,
+        backend: AssetGatedNetworkBackend,
+        verify: bool = True,
+        http1: bool = True,
+        http2: bool = False,
+    ) -> None:
+        super().__init__(verify=verify, trust_env=False, http1=http1, http2=http2)
+        ssl_context = httpx.create_ssl_context(verify=verify, trust_env=False)
+        self._pool = httpcore.ConnectionPool(
+            ssl_context=ssl_context,
+            http1=http1,
+            http2=http2,
+            network_backend=backend,
+        )
+
+
+def _read_bounded_response_body(
+    resp: httpx.Response,
+    *,
+    max_bytes: int,
+    max_decompression_ratio: float,
+) -> bytes:
+    """Read response body enforcing byte cap and streaming decompression-bomb abort."""
+    encoding = (resp.headers.get("content-encoding") or "").strip().lower()
+    if encoding in {"", "identity"}:
+        is_compressed = False
+    elif encoding in {"gzip", "x-gzip", "deflate"}:
+        is_compressed = True
+    else:
+        raise DecompressionBombError(f"unsupported_content_encoding:{encoding}")
+
+    cl_raw = resp.headers.get("content-length")
+    declared_wire_len: int | None = None
+    if cl_raw is not None:
+        try:
+            declared_wire_len = int(cl_raw)
+        except ValueError as exc:
+            raise ResponseTooLargeError("invalid_content_length") from exc
+        if declared_wire_len < 0:
+            raise ResponseTooLargeError("invalid_content_length")
+        if not is_compressed and declared_wire_len > max_bytes:
+            raise ResponseTooLargeError("content_length_exceeds_max_bytes")
+        if is_compressed and declared_wire_len > max_bytes:
+            raise ResponseTooLargeError("compressed_content_length_exceeds_max_bytes")
+
+    # Eager MockTransport responses (Response(content=...)) or test stubs without iter_raw.
+    if getattr(resp, "is_stream_consumed", False) or not hasattr(resp, "iter_raw"):
+        if hasattr(resp, "content") and getattr(resp, "is_stream_consumed", False):
+            data = resp.content
+        else:
+            chunks_b = bytearray()
+            for chunk in resp.iter_bytes():
+                chunks_b.extend(chunk)
+                if len(chunks_b) > max_bytes:
+                    if is_compressed:
+                        raise DecompressionBombError("decompressed_exceeds_max_bytes")
+                    raise ResponseTooLargeError("response_exceeds_max_bytes")
+            data = bytes(chunks_b)
+        if len(data) > max_bytes:
+            if is_compressed:
+                raise DecompressionBombError("decompressed_exceeds_max_bytes")
+            raise ResponseTooLargeError("response_exceeds_max_bytes")
+        if is_compressed and declared_wire_len is not None and len(data) >= _SAFE_HTTP_MIN_RATIO_BYTES:
+            if (len(data) / max(declared_wire_len, 1)) > max_decompression_ratio:
+                raise DecompressionBombError("decompression_ratio_exceeded")
+        return data
+
+    out = bytearray()
+    wire_bytes = 0
+    if not is_compressed:
+        for chunk in resp.iter_raw(chunk_size=16384):
+            wire_bytes += len(chunk)
+            if wire_bytes > max_bytes:
+                raise ResponseTooLargeError("response_exceeds_max_bytes")
+            out.extend(chunk)
+        return bytes(out)
+
+    wbits = (16 + zlib.MAX_WBITS) if encoding in {"gzip", "x-gzip"} else zlib.MAX_WBITS
+    decomp = zlib.decompressobj(wbits)
+    raw_fallback_attempted = False
+    try:
+        for chunk in resp.iter_raw(chunk_size=16384):
+            if not chunk:
+                continue
+            wire_bytes += len(chunk)
+            if wire_bytes > max_bytes:
+                raise ResponseTooLargeError("compressed_stream_exceeds_max_bytes")
+            remaining = max_bytes - len(out)
+            try:
+                piece = decomp.decompress(chunk, remaining + 1)
+            except zlib.error:
+                if encoding == "deflate" and not raw_fallback_attempted and len(out) == 0:
+                    raw_fallback_attempted = True
+                    decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+                    piece = decomp.decompress(chunk, remaining + 1)
+                else:
+                    raise
+            out.extend(piece)
+            if len(out) > max_bytes or decomp.unconsumed_tail:
+                raise DecompressionBombError("decompressed_exceeds_max_bytes")
+            if len(out) >= _SAFE_HTTP_MIN_RATIO_BYTES and (len(out) / max(wire_bytes, 1)) > max_decompression_ratio:
+                raise DecompressionBombError("decompression_ratio_exceeded")
+        tail = decomp.flush(max_bytes - len(out) + 1)
+        out.extend(tail)
+        if len(out) > max_bytes:
+            raise DecompressionBombError("decompressed_exceeds_max_bytes")
+        if len(out) >= _SAFE_HTTP_MIN_RATIO_BYTES and (len(out) / max(wire_bytes, 1)) > max_decompression_ratio:
+            raise DecompressionBombError("decompression_ratio_exceeded")
+    except zlib.error as exc:
+        raise DecompressionBombError("corrupt_compressed_stream") from exc
+    return bytes(out)
+
+
+class SafeHttpClient:
+    """SSRF-safe, DNS-pinned, bounded-size & bomb-protected HTTP client."""
+
+    def __init__(
+        self,
+        *,
+        gate: AssetGate | None = None,
+        block_rules: tuple[AssetRule, ...] = (),
+        allow_rules: tuple[AssetRule, ...] = (),
+        allow_local_loopback: bool = False,
+        pinned_hosts: Iterable[str] = (),
+        max_bytes: int = _SAFE_HTTP_DEFAULT_MAX_BYTES,
+        max_decompression_ratio: float = _SAFE_HTTP_DEFAULT_MAX_RATIO,
+        max_redirects: int = 0,
+        timeout_seconds: float = 15.0,
+        transport: httpx.BaseTransport | None = None,
+        resolver: Callable[[str, int], list[Any]] | None = None,
+    ) -> None:
+        if type(max_bytes) is not int or isinstance(max_bytes, bool) or not (1 <= max_bytes <= _SAFE_HTTP_MAX_BYTES_CAP):
+            raise ValueError("invalid max_bytes")
+        if not _is_finite_real(max_decompression_ratio) or float(max_decompression_ratio) <= 0:
+            raise ValueError("invalid max_decompression_ratio")
+        if (
+            type(max_redirects) is not int
+            or isinstance(max_redirects, bool)
+            or not (0 <= max_redirects <= _SAFE_HTTP_MAX_REDIRECTS_CAP)
+        ):
+            raise ValueError("invalid max_redirects (must be 0..2)")
+        if not _is_finite_real(timeout_seconds) or not (0 < float(timeout_seconds) <= 120.0):
+            raise ValueError("invalid timeout_seconds")
+        if type(allow_local_loopback) is not bool:
+            raise ValueError("invalid allow_local_loopback")
+
+        self.gate = gate if gate is not None else AssetGate()
+        self.block_rules = tuple(block_rules)
+        self.allow_rules = tuple(allow_rules)
+        self.allow_local_loopback = allow_local_loopback
+        self.pinned_hosts = _normalize_pinned_hosts(pinned_hosts)
+        self.max_bytes = max_bytes
+        self.max_decompression_ratio = float(max_decompression_ratio)
+        self.max_redirects = max_redirects
+        self.timeout_seconds = float(timeout_seconds)
+        self._resolver = resolver
+        self._backend = AssetGatedNetworkBackend(
+            gate=self.gate,
+            block_rules=self.block_rules,
+            allow_rules=self.allow_rules,
+            allow_local_loopback=self.allow_local_loopback,
+            pinned_hosts=self.pinned_hosts,
+            resolver=self._resolver,
+        )
+        self._transport: httpx.BaseTransport = (
+            transport if transport is not None else _AssetGatedHTTPTransport(backend=self._backend, verify=True)
+        )
+        self._client = httpx.Client(
+            verify=True,
+            follow_redirects=False,
+            trust_env=False,
+            timeout=self.timeout_seconds,
+            transport=self._transport,
+        )
+
+    def close(self) -> None:
+        self._client.close()
+
+    def __enter__(self) -> SafeHttpClient:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def _validate_url(self, url: str) -> None:
+        if type(url) is not str or "://" not in url:
+            raise NetworkBlockedError("invalid_url")
+        allowed, reason = _validate_target_and_ips(
+            url,
+            gate=self.gate,
+            block_rules=self.block_rules,
+            allow_rules=self.allow_rules,
+            allow_local_loopback=self.allow_local_loopback,
+            pinned_hosts=self.pinned_hosts,
+        )
+        if not allowed:
+            raise NetworkBlockedError(reason)
+        if self._resolver is not None:
+            parsed = urlparse(url)
+            host = (parsed.hostname or "").lower().rstrip(".")
+            port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+            self._backend.resolve_and_validate(host, port)
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json_body: Any = None,
+        content: bytes | None = None,
+        timeout_seconds: float | None = None,
+    ) -> SafeHttpResponse:
+        if type(method) is not str or method.upper() not in {"GET", "POST", "PUT", "DELETE", "HEAD"}:
+            raise ValueError("unsupported_http_method")
+        req_timeout = self.timeout_seconds if timeout_seconds is None else float(timeout_seconds)
+        if not _is_finite_real(req_timeout) or not (0 < req_timeout <= 120.0):
+            raise ValueError("invalid timeout_seconds")
+
+        req_headers: dict[str, str] = {}
+        if headers:
+            for k, v in headers.items():
+                if type(k) is not str or type(v) is not str:
+                    raise ValueError("invalid_header")
+                if any(ch in k or ch in v for ch in ("\r", "\n", "\x00")):
+                    raise NetworkBlockedError("header_crlf_blocked")
+                req_headers[k] = v
+        if not any(k.lower() == "accept-encoding" for k in req_headers):
+            req_headers["Accept-Encoding"] = "gzip, deflate"
+
+        cur_url = url
+        cur_method = method.upper()
+        cur_headers = dict(req_headers)
+        cur_json = json_body
+        cur_content = content
+        redirects = 0
+
+        while True:
+            self._validate_url(cur_url)
+            with self._client.stream(
+                cur_method,
+                cur_url,
+                headers=cur_headers,
+                json=cur_json,
+                content=cur_content,
+                timeout=req_timeout,
+            ) as resp:
+                status = int(resp.status_code)
+                resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+                location = resp_headers.get("location")
+                if status in {301, 302, 303, 307, 308} and location and redirects < self.max_redirects:
+                    next_url = urljoin(cur_url, location)
+                    self._validate_url(next_url)
+                    prev_p = urlparse(cur_url)
+                    next_p = urlparse(next_url)
+                    prev_origin = (
+                        prev_p.scheme.lower(),
+                        (prev_p.hostname or "").lower().rstrip("."),
+                        prev_p.port or (443 if prev_p.scheme.lower() == "https" else 80),
+                    )
+                    next_origin = (
+                        next_p.scheme.lower(),
+                        (next_p.hostname or "").lower().rstrip("."),
+                        next_p.port or (443 if next_p.scheme.lower() == "https" else 80),
+                    )
+                    if next_origin != prev_origin:
+                        cur_headers = {
+                            k: v
+                            for k, v in cur_headers.items()
+                            if k.lower() not in _SENSITIVE_REDIRECT_HEADERS
+                        }
+                    if status == 303 or (status in {301, 302} and cur_method == "POST"):
+                        cur_method = "GET"
+                        cur_json = None
+                        cur_content = None
+                    cur_url = next_url
+                    redirects += 1
+                    continue
+
+                body = _read_bounded_response_body(
+                    resp,
+                    max_bytes=self.max_bytes,
+                    max_decompression_ratio=self.max_decompression_ratio,
+                )
+                return SafeHttpResponse(
+                    url=url,
+                    status_code=status,
+                    headers=resp_headers,
+                    content=body,
+                    final_url=cur_url,
+                    redirect_count=redirects,
+                )
+
+    def get(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> SafeHttpResponse:
+        return self.request("GET", url, headers=headers, timeout_seconds=timeout_seconds)
+
+    def post(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json_body: Any = None,
+        content: bytes | None = None,
+        timeout_seconds: float | None = None,
+    ) -> SafeHttpResponse:
+        return self.request(
+            "POST",
+            url,
+            headers=headers,
+            json_body=json_body,
+            content=content,
+            timeout_seconds=timeout_seconds,
+        )

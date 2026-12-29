@@ -21,7 +21,7 @@ import subprocess
 import time
 from collections import deque
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -1015,24 +1015,7 @@ class GuardDaemon:
                     strict=True,
                 )
                 base_pol = self.aof_policy if self.aof_policy is not None else aof_guard.AofPolicy()
-                self.aof_policy = aof_guard.AofPolicy(
-                    rate_policy=base_pol.rate_policy,
-                    blocklist=loaded_bl,
-                    recon_404_threshold=base_pol.recon_404_threshold,
-                    mutation_retry_threshold=base_pol.mutation_retry_threshold,
-                    mutation_window_seconds=base_pol.mutation_window_seconds,
-                    error_ratio_min_count=base_pol.error_ratio_min_count,
-                    error_ratio_threshold=base_pol.error_ratio_threshold,
-                    cadence_min_requests=base_pol.cadence_min_requests,
-                    cadence_max_cv=base_pol.cadence_max_cv,
-                    idor_sweep_threshold=base_pol.idor_sweep_threshold,
-                    hold_score_threshold=base_pol.hold_score_threshold,
-                    block_score_threshold=base_pol.block_score_threshold,
-                    mcp_denial_threshold=base_pol.mcp_denial_threshold,
-                    log_to_audit=base_pol.log_to_audit,
-                    record_kg=base_pol.record_kg,
-                    policy_rev=base_pol.policy_rev,
-                )
+                self.aof_policy = replace(base_pol, blocklist=loaded_bl)
                 self.asset_gate = self.asset_gate.with_aof_blocklist(loaded_bl)
             except PermissionError:
                 raise
@@ -1481,6 +1464,43 @@ class GuardDaemon:
             audit_chain_valid=True,
         )
         return self._record_cycle(report)
+
+    def run_embedded_tick(self, now: int | None = None) -> GuardCycleReport:
+        """Non-blocking embedded lifecycle hook for PatrolEngine composition."""
+        ts = self._now_fn() if now is None else now
+        _validate_clock(ts)
+        return self.run_cycle(ts)
+
+    def verify_integrity_only(self) -> tuple[bool, bool, tuple[str, ...]]:
+        """Run self-integrity verification without executing a full watch cycle."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            _init_guard_tables(self.db)
+        integrity_ok, audit_ok, reasons = self._verify_self_integrity()
+        return integrity_ok, audit_ok, tuple(reasons)
+
+    def embedded_status(self) -> dict[str, Any]:
+        """Return a lightweight status snapshot for parent orchestrators (e.g., patrol.py)."""
+        last_row = self.db.execute(
+            "SELECT cycle_id, ts, idle, model_calls, audit_chain_valid "
+            "FROM guard_cycle_history ORDER BY cycle_id DESC LIMIT 1"
+        ).fetchone()
+        return {
+            "targets_count": len(self._targets),
+            "active_holds": self.active_holds(),
+            "recent_alerts_count": len(self._recent_alerts),
+            "last_cycle": (
+                {
+                    "cycle_id": int(last_row["cycle_id"]),
+                    "ts": int(last_row["ts"]),
+                    "idle": bool(last_row["idle"]),
+                    "model_calls": int(last_row["model_calls"]),
+                    "audit_chain_valid": bool(last_row["audit_chain_valid"]),
+                }
+                if last_row is not None
+                else None
+            ),
+        }
 
     async def serve(
         self,

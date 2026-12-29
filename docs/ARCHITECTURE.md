@@ -1,224 +1,110 @@
-# Karak — System Architecture
+# Karak v5 — System Architecture
 
-> **Core Principle:** Deterministic code owns every security boundary, hold, approval gate, and rollback. Backing AI models—including untrusted backing models—operate as zero-authority, wake-only advisors with **zero model calls while idle**.
+> **Core Principle:** Deterministic code owns every security boundary, hold, perimeter block, containment lease, forensic custody seal, approval gate, and rollback. Optional BYO AI models operate strictly behind structural-only, zero-authority triage with **zero model calls while idle** and seamless fallback into **`DETERMINISTIC_SENTINEL_MODE`**.
 
-Karak is a local-first, fail-closed security guard system built to protect workspaces, host network surfaces, online services, AI/MCP runtimes, and vibe-coded applications against exploitation and Agentic Offensive Frameworks (AOFs).
+Karak is an **MIT-licensed, cross-OS (Linux, macOS, Windows), local-first autonomous security guardian** protecting developer workstations, production servers, perimeter HTTP edges, AI/MCP/A2A runtimes, and applications against malware, covert spyware, and autonomous agent swarms.
 
 ---
 
 ## 1. High-Level System Topology
 
 ```mermaid
-flowchart LR
-    subgraph SURFACES["Protected Surfaces & Inputs"]
-        S1["Host Ports & TLS Services"]
-        S2["Edge HTTP & Optional AWS WAF Signals"]
-        S3["Untrusted AI Prompts, RAG & MCP"]
-        S4["Vibe-Coded Apps (Py / JS / TS / SQL)"]
+flowchart TB
+    subgraph TURNKEY["1. Zero-Prompt Setup, Vault & Identity (`karak init` / `karak harden`)"]
+        U1["onboard.py + hardening.py + service.py\nZero-Prompt Setup · Cross-OS CIS L1/L2 (Linux/macOS/Windows)\nEd25519 BaselineSeal (Verify-Only Pubkey in Daemon)"]
+        U2["providers.py + pki_ca.py + jit_access.py\nUnified AES-256-GCM vault.enc (Headless -> VAULT_LOCKED)\n7 BYO AI Adapters · Private X.509 CA · Ephemeral SSH/DB/Cloud JIT"]
     end
 
-    subgraph CORE["Deterministic Enforcement Core (Zero-LLM)"]
-        C1["GuardDaemon Loop\n(guard_loop.py)"]
-        C2["AOF + AssetGate + Network Watch\n(aof_guard.py / network_guard.py)"]
-        C3["5-Layer AI & MCP Gate\n(ai_guard.py / rag_guard.py / mcp_guard.py)"]
-        C4["4-Pass Scanner & 3-Way Council\n(surface.py / scanner.py / evidence.py)"]
+    subgraph L0["2. Pure-Python Always-Idle L0 Sensors & OSS Orchestrator (0 Tokens · <1% CPU)"]
+        L0A["adapters/host_os.py + device_ports.py + malware_guard.py + spyware_inspector.py\nLinux /proc+Netlink · macOS libproc+codesign · Win32 Direct WinDLL\n(pid,start_ns) · C2 Beacons · DNS · Persistence FIM · Umber Finch v1/v2"]
+        L0B["aof_guard.py + edge.py + easm.py + deception.py\nKeysquid Swarm (ARTEX Cadence, 400/1600 404, 32-Race, Bulk Read)\nUniform Error Envelope · crt.sh EASM · Inert Honeyfiles & 127.0.0.1 Traps"]
+        L0C["intel_collectors.py + threat_intel.py + intel_hub.py + oss_orchestrator.py\nPinned Tier-1 (KEV/OSV/EPSS/abuse.ch) · Quarantined Tier-2 OSINT\nSTIX/MISP/Sigma-AST/YARA/Suricata (2-Person Gate) · TOFU OSS Pins"]
     end
 
-    subgraph STATE["Durable State, Assurance & Staging"]
-        D1["SQLite Ledger & HMAC Audit Chain\n(ledger.py / audit.py / watch.py)"]
-        D2["Untrusted-Model Assurance Pool\n(llm_pool.py / model_assurance.py)"]
-        D3["7-Stage Isolated Auto-Patcher\n(autopatch.py · python3 -I -B)"]
+    subgraph PATROL["3. Autonomous Patrol, Risk & AI Shield (`karak patrol [--server] --watch`)"]
+        P1["self_defense.py (Ed25519 Seal + Detached AuditAnchor + Watchdog)"]
+        P2["patrol.py (Composes GuardDaemon + Atomic SQLite Token Ledger + Anti-Storm)"]
+        P3["risk_engine.py + playbooks.py + ai_guard / mcp_guard / a2a_nhi_guard / scanner / autopatch"]
+        P4{"Clean Idle / Triage / >=0.95?"}
+        P5["IDLE FAST-PATH (0 Tokens)"]
+        P6["Off-Loop Structural PatrolTriageEngine (0 Tools)\n-> DETERMINISTIC_SENTINEL_MODE on Cap / 429 / VAULT_LOCKED"]
     end
 
-    subgraph AUTHORITY["Hard Actions & Human Authority"]
-        A1["Synchronous HOLD & mTLS 1.3 Relay\n(relay.py / alerts.py)"]
-        A2["Single-Use Human Approval Gate\n(site/approvals.py · No AI Approvers)"]
-        A3["Atomic Apply, 0600 Rollback & CI Tests\n(cli.py / redteam.py)"]
+    subgraph RESPOND["4. Lawful Active Defense, Containment, Forensics & Command Console"]
+        R1["active_defense.py + containment.py\nPerimeter Tarpit (<=128) · nftables/pf Redirect · Win BLOCK_ONLY\nconf>=0.95 & Verified Attribution -> Scoped 1h Containment + Rollback\n0.70..0.95 -> Canonical site/approvals.py Human HOLD"]
+        R2["forensics.py + integrations.py + console.py\nPinned RDAP/ASN · JA3/JA4 · OS-Policy Volatile Capture · RFC 3161/SHA-256\nRFC 5965/AbuseIPDB/CERT · OTel Sidecar & SiemStreamSink · Console API"]
     end
 
-    S1 --> C1
-    S1 --> C2
-    S2 --> C2
-    S3 --> C3
-    S4 --> C4
-
-    C1 --> D1
-    C2 --> D1
-    C3 --> D1
-    C1 -. "Wake Only (<=1.0s)" .-> D2
-    C3 -. "Sanitized Context Only" .-> D2
-    C4 --> D3
-    C1 --> D3
-
-    D1 --> A1
-    D2 --> A2
-    C3 --> A2
-    D3 --> A2
-    D3 --> A3
+    U1 --> P1
+    U2 --> P6
+    L0A --> P2
+    L0B --> P2
+    L0C --> P2
+    P1 --> P2 --> P3 --> P4
+    P4 -- "Clean" --> P5
+    P4 -- "0.70..0.95" --> P6 --> R1
+    P4 -- ">=0.95 & Verified" --> R1
+    R1 --> R2
 ```
 
 ---
 
-## 2. Six Architectural Planes
+## 2. Core Architectural Planes
 
-### Plane 1 — Always-Idle Continuous Guard & Control Loop
-- **Modules:** `karak/guard_loop.py`, `karak/watch.py`, `karak/sensors.py`, `karak/ledger.py`, `karak/cli.py`
-- **How it works:** Runs continuously (`--watch`) or single-shot (`--once`) with **0 backing-model calls during idle cycles, observation gaps, and tamper events**.
-- **Cycle Execution Order:**
-  1. **Self-Integrity First:** Verifies the HMAC/SHA-256 `ai_audit_log` chain, enforces a monotonic `guard_audit_tip` anchor (detecting silent tail truncation), validates SHA-256 package digests, flags injected symlinks or native `.so`/`.pyd`/`.pth` artifacts, and verifies restricted sanctuary directories remain untracked in git. Any failure immediately places `HOLD:__karak_self__` and aborts the cycle.
-  2. **Deterministic Passive Watch (0 LLM calls):** Reconciles local TCP/UDP listeners against baseline bindings, probes registered services with pre-connect DNS/SNI pinning (`trust_env=False`), checks sensor heartbeats/proofs, snapshots and scans registered workspaces, checks local AOF blocklist integrity and optional AWS WAF feed freshness, and watches approval queues.
-  3. **Fail-Closed Observation Gaps:** Missing, stale, or broken telemetry places deterministic holds on every affected target while retaining all existing holds (`0` model calls).
-  4. **Wake-on-New-Anomaly:** New anomalies synchronously trigger `watch.intercept()` (`HOLD`), emit redacted alerts, persist SQLite watermarks (`guard_anomaly_watermarks`) to prevent alert/LLM storms, optionally invoke bounded `AssuranceGateway` triage, and optionally run verified auto-patching. Clean recovery clears stale watermarks and holds automatically.
+### Plane 1 — Zero-Prompt Autonomy, Unified AEAD Vault & Ed25519 Self-Defense
+- **Modules:** `karak/onboard.py`, `karak/patrol.py`, `karak/guard_loop.py`, `karak/providers.py`, `karak/self_defense.py`, `karak/network_guard.py`
+- **Unified AEAD Vault (`providers.py`):** Encrypts BYO AI keys and runtime secrets in a single AES-256-GCM `vault.enc` with AAD binding, POSIX `O_CREAT|O_EXCL|O_NOFOLLOW` `0600` / Windows reparse-point + strict NTFS ACL guards, `SecretBox` dynamic redaction, and non-blocking headless `VAULT_LOCKED` boot degrading directly to `DETERMINISTIC_SENTINEL_MODE` (with explicit downstream codes `ABUSE_REPORT_QUEUED_VAULT_LOCKED`, `PKI_RENEWAL_DEFERRED_VAULT_LOCKED`, `SIEM_STREAM_BUFFERED_VAULT_LOCKED`).
+- **Asymmetric Self-Defense (`self_defense.py`):** Operator Ed25519 private signing key stays offline; daemon holds only `baseline_verify.pub` plus a detached signed `AuditAnchor` (detecting SQLite rollback/wipe -> `TAMPER_LOCKDOWN` with `0` model calls) and cross-OS `watchdog-check` (HMAC `heartbeat.json` + POSIX `ps state != T` / Windows `NtQuerySystemInformation` `WaitReason == 5`).
+- **Patrol & Guard Composition (`patrol.py` + `guard_loop.py`):** `PatrolEngine` composes `GuardDaemon` via `run_embedded_tick()`, enforces atomic SQLite `BEGIN IMMEDIATE` spend reservations (`patrol_token_ledger`) and crash-persistent rate/anti-storm buckets, and sends strictly structural metadata to off-loop `PatrolTriageEngine`.
+- **DNS-Pinned Transport (`network_guard.py`):** `AssetGatedNetworkBackend` + `SafeHttpClient` validate DNS before socket dial, reject private/IMDS/CGNAT/NAT64/6to4/UDS targets, cap streaming size (`<=16 MiB`) and compression ratios (`20:1`), and expose immutable `PINNED_TIER1_ENDPOINTS` & `PINNED_RIR_RDAP_HOSTS`.
 
-```mermaid
-stateDiagram-v2
-    [*] --> SelfIntegrity
-    SelfIntegrity --> TamperHold: Audit/Digest/Symlink/Git Fail (0 LLM calls)
-    SelfIntegrity --> PassiveWatch: Integrity Valid
-    PassiveWatch --> IdleFastPath: 0 Gaps & 0 Anomalies (0 LLM calls)
-    PassiveWatch --> ObservationGapHold: Sensor/Feed/Snapshot Gap (0 LLM calls)
-    PassiveWatch --> SynchronousHold: New Anomaly Detected
-    SynchronousHold --> BoundedAssurance: Wake Event (<=1.0s Off-Loop)
-    BoundedAssurance --> AutoPatchStage: Auto-Patch Enabled
-    AutoPatchStage --> HumanApprovalWait: High-Impact Rule
-    AutoPatchStage --> CleanRecovery: Verified Atomic Apply
-    HumanApprovalWait --> CleanRecovery: Distinct Operator APPROVE
-    CleanRecovery --> IdleFastPath: Watermarks & Holds Cleared
-    IdleFastPath --> SelfIntegrity: Next Interval / db.wake
-```
+### Plane 2 — Cross-OS Endpoint, Port/C2/DNS, Anti-Malware, Umber Finch v1/v2 & eBPF
+- **Modules:** `karak/adapters/host_os.py`, `karak/device_ports.py`, `karak/malware_guard.py`, `karak/spyware_inspector.py`, `karak/adapters/ebpf_runtime.py`
+- **Zero-Callback-Thunk Cross-OS Collector (`adapters/host_os.py`):** Direct Linux `/proc`+Netlink+`inotify`, macOS self-calibrating `libproc`+merged `netstat -anv`+cached `codesign`+`kqueue <= 96`, and Windows direct `ctypes.WinDLL` (`argtypes`+`restype` ONLY—zero `CFUNCTYPE`/`WINFUNCTYPE`) with honest `CheckState.UNKNOWN` degradation on OS policy ceilings (`ERROR_ACCESS_DENIED` -> `ATTRIBUTION_DENIED_BY_OS_POLICY`, macOS `<private>` DNS redaction, `noatime`, Windows `NtfsDisableLastAccessUpdate`).
+- **Endpoint & Spyware Detection:** `(pid, proc_start_ns)` attribution, `attribute_loopback_peer()`, wildcard/LLM port exposure, C2 `BeaconAnalyzer`, DNS tunneling, cross-OS persistence FIM with signed-vendor update downgrading, ClickFix/AMOS/JXA/`LD_PRELOAD`/`DYLD`/multi-store infostealer guards, Mach-O/ELF64/PE scanner, bounded `.asar` parser, Umber Finch v1/v2 `SidecarEntropyAnalyzer` (chunked `<16 KiB`, PNG pre/post-`IEND`, JPEG `APPn`/`COM`, WASM custom sections, encoded blobs, 5-cluster convergence + Zero-Disk RAM override), and Tetragon EDR tracing policies.
 
----
+### Plane 3 — Keysquid Agent-Swarm Defense, Dual-Graph Truth, Threat Intel Hub & CT-Log EASM
+- **Modules:** `karak/aof_guard.py`, `karak/edge.py`, `karak/evidence.py`, `karak/audit.py`, `karak/integrations.py`, `karak/threat_intel.py`, `karak/intel_collectors.py`, `karak/intel_hub.py`, `karak/easm.py`
+- **Keysquid Swarm Shield (`aof_guard.py`, `edge.py`):** Preserves `recon_404_threshold=5` (`E58`) while adding `aof_keysquid_streaks` (`400` consecutive 404s -> `HTTP 429 + Retry-After >= 120s` across `>=2` pages; `1,600` -> `HARD_SWARM_CONTAIN`; 2xx resets; 401/403 preserve), `aof_read_volume` (`BULK_READ_EXFIL_ANOMALY` `>=500` distinct objects/300s or `>=5x p99` bytes), `ARTEX_THINK_RHYTHM`, `SWARM_PATH_ENUM`, `SWARM_ERROR_STORM`, `SWARM_RACE_BURST`, scoped `KEYSQUID_PROBE_SIGNATURE`, `AofMode.PASSIVE_CLASSIFY` OWASP tagging, `trusted_proxy_cidrs`-gated XFF/`Forwarded` IP extraction, and opt-in `uniform_error_envelope` (identical JSON, headers, and constant-floor timing across `401`/`403`/`404`/`422`).
+- **Dual-Graph Truth & OTel/SIEM (`evidence.py`, `audit.py`, `integrations.py`):** Separates `ASSET_TRUTH_KINDS` (`Asset`, `Route`, `Dependency`—mutable only by `SHIPPED_ARTIFACT`/`CONTROLLED_REPLAY` + `OBSERVED`) from `EXPLORATION_KINDS` linked via `ANCHORS`; adds non-breaking `audit_otel_links` sidecar keeping 5-field `verify_audit_chain()` (`E34`) intact; provides `SiemStreamSink` (batched OTLP/CEF/Syslog-TLS with `siem_stream_cursor` checkpoint & bounded backpressure).
+- **Live Threat Intel, 2-Person Intel Hub & EASM (`threat_intel.py`, `intel_collectors.py`, `intel_hub.py`, `easm.py`):** Atomic `sync_generation` swap + `<40%` shrinkage guard across 7 pinned Tier-1 feeds; XXE-proof `expat` RSS/Atom + X API v2 + Nitter Tier-2 radar with Anti-Sybil scoring (`<=0.20` unverified, `0.00` injection, corroborated read-only `spyware_inspector` audit); pure-Python STIX 2.1, MISP, YARA, Suricata, and bounded Sigma AST (max depth 8, ReDoS guard, unsupported aggregations -> `CheckState.UNKNOWN`) behind distinct 2-person human approval (`STAGED -> APPROVED_1 -> ACTIVE`) + ATT&CK Navigator export; pinned `crt.sh` CT-log EASM (`easm_assets`, offline -> `CheckState.UNKNOWN`).
 
-### Plane 2 — Local AOF Defense & Optional AWS WAF Integration
-- **Modules:** `karak/aof_guard.py`, `karak/adapters/aws_waf.py`, `karak/edge.py`, `karak/network_guard.py`, `karak/relay.py`
-- **Local AOF Engine (`aof_guard.py`):** Detects and blocks Agentic Offensive Frameworks (such as ARTEX, Cairn, CyberStrike, HexStrike, PentAGI, RedAmon, RedCell, ScopeWeaver, Strix, and Xalgorix) locally with **zero external cloud or proprietary threat-feed dependency**:
-  - **Behavioral Kill-Chain State Machine:** Tracks `RECON -> PROBE -> EXPLOIT` progression, horizontal IDOR sweeps, adaptive post-`403` mutated-encoding retries, 4xx error-ratio spikes, robotic low-jitter cadence, and cross-`/24` IP-rotation clusters (`aof_fingerprint_clusters` via JA3/JA4 + UA).
-  - **SQLite Sliding-Window Rate & Concurrency Controls:** Enforces `per_ip`, `per_cidr`, `per_asn`, `per_identity`, and `per_session` windows plus bounded concurrency leases (`aof_concurrency_leases`) with explicit release and TTL expiry.
-  - **Signed Local Blocklists:** Loads JSON/YAML indicator rules (`ip`, `cidr`, `asn`, `ja3`, `ja4`, `ua_substring`, `ua_glob`, `path_prefix`, `header_indicator`) with `O_NOFOLLOW`, SHA-256 / HMAC-SHA256 verification, IPv4-mapped IPv6 unwrapping, and last-known-good snapshot retention on tamper.
-- **Optional AWS WAF Adapter (`adapters/aws_waf.py`):** Zero `boto3` dependency. Ingests AWS WAF v2 JSON/NDJSON logs, HMAC-authenticated anti-replay webhooks, AWS Network Firewall EVE alerts, and opt-in trusted-proxy headers covering `AWSManagedIPReputationList`, anonymous IP, bot-control, and rate-based signals.
-  - **Anti-Spoofing & Non-Override:** Untrusted `x-amzn-waf-*` headers are stripped and escalated as `WAF_HEADER_SPOOF_ATTEMPT`; AWS WAF `ALLOW` never overrides a local Karak `BLOCK`/`HOLD`.
-  - **Read-Only Rule Export:** Emits layered AWS WAFv2 Web ACL + IPSet templates (JSON or Terraform HCL) while strictly filtering out RFC 1918, loopback, link-local, IMDS, CGNAT, multicast, and non-global IPs/CIDRs.
-- **Network, Channel & Archive Guards (`network_guard.py`, `relay.py`):**
-  - `AssetGate`: Blocklist-before-allowlist enforcement with immutable IMDS, RFC 6598 CGNAT (`100.64.0.0/10`), multicast, RFC 2765, obfuscated-IP, and sensitive-TLD blocks.
-  - `HostNetworkWatch`: Bounded `<=2s` local listener observer (skipping connected outbound UDP sockets) and DNS/SNI-pinned TLS service prober.
-  - `ChannelConfigGuard`: Masks webhook secrets and blocks destination changes without fresh credentials.
-  - `SafeArchiveInspector`: Streaming zip-slip, symlink, encryption, and dual-ratio decompression-bomb blocker.
-  - `relay.py`: Mutual-TLS 1.3 bounded-concurrency alert transport (`BoundedSemaphore(16)`).
+### Plane 4 — Deception, Private PKI CA, Ephemeral JIT Access & Cross-OS Server Hardening
+- **Modules:** `karak/deception.py`, `karak/pki_ca.py`, `karak/jit_access.py`, `karak/hardening.py`, `karak/service.py`
+- **Deception (`deception.py`):** Inert clearly marked honeyfiles (forbidding `id_rsa*` and restricted sanctuary paths, macOS Spotlight/binary-plist Time Machine exclusions, startup `atime` self-test, SIP `mdworker_shared` read-only suppression, wire honeytoken matching) and `127.0.0.1`-only decoy listeners (`7890`/`11434`/`27042`) with `150ms` hold-open peer attribution and Ollama `GET /api/tags` (`LOW`) vs `POST /api/generate` (`CRITICAL`) split.
+- **PKI, JIT & Hardening (`pki_ca.py`, `jit_access.py`, `hardening.py`, `service.py`):** Offline Root + Name-Constrained Intermediate CA + ACME HTTP-01/DNS-01 + `<=30%` TTL auto-renewal; ephemeral DB/Cloud/GitHub leases (`jit_leases`) + pure-Python OpenSSH `ssh-ed25519-cert-v01@openssh.com` User/Host CA (`<=15m`) & KRL; Linux/macOS/Windows CIS L1/L2 auditing + anti-lockout SSH/firewall hardening (`nftables`, `pf`, Windows `BLOCK_ONLY`); `systemd` `unprivileged` (`E69`) vs `system_enforcer` profiles, `launchd`, and pure-Python Windows Task Scheduler XML.
 
-```mermaid
-flowchart TD
-    REQ["Incoming Request / Edge WSGI / MCP Call"] --> HDR{"Untrusted x-amzn-waf-* Header?"}
-    HDR -- "Yes" --> SPOOF["Strip Header + Escalate WAF_HEADER_SPOOF_ATTEMPT"]
-    HDR -- "No / Verified Proxy" --> BL["Local Signed Blocklist + Signatures\n(IP Unwrapped / CIDR / JA4 / UA / Payloads)"]
-    SPOOF --> BL
-    BL --> CORR["Optional Corroborated AWS WAF Signals\n(Never Overrides Local BLOCK/HOLD)"]
-    CORR --> BEH["Behavioral Kill-Chain & Cluster Engine\n(RECON->PROBE->EXPLOIT · Adaptive Retry · IDOR)"]
-    BEH --> RATE["SQLite Sliding-Window Rate & Concurrency Leases\n(IP / CIDR / ASN / Identity / Session)"]
-    RATE --> DEC{"Deterministic Verdict"}
-    DEC -- "BLOCK / HOLD" --> ACT1["403 / HOLD + Ledger Wake + HMAC Audit + KG MTTD"]
-    DEC -- "RATE_LIMIT" --> ACT2["429 Too Many Requests"]
-    DEC -- "ALLOW" --> ACT3["Execute Handler + Record Status Feedback + Release Lease"]
-```
+### Plane 5 — OSS Orchestration, Quantitative Risk, Playbooks, Lawful Active Defense & Forensics
+- **Modules:** `karak/oss_orchestrator.py`, `karak/risk_engine.py`, `karak/playbooks.py`, `karak/active_defense.py`, `karak/containment.py`, `karak/forensics.py`
+- **OSS Orchestrator (`oss_orchestrator.py`):** Auto-detects and TOFU-pins installed OSS tools (`oss_tool_pins`) checking POSIX `st_mode & 0o022 == 0` and owner across resolved `realpath` + every parent directory (passing Homebrew `0777` symlinks while rejecting writable targets/dirs) and Windows ACLs; falls back cleanly to pure-Python engines on drift (`OSS_TOOL_BINARY_DRIFT`).
+- **FAIR Risk & Playbooks (`risk_engine.py`, `playbooks.py`):** Seeded deterministic PERT/triangular FAIR Monte Carlo (`n=2000`, finite-math guarded, `CheckState.UNKNOWN` uncertainty widening) + CVSS 3.1 + CTEM + NIST CSF 2.0 + MITRE D3FEND residual-risk delta; 10 deterministic DFIR/Hunting/Forensics/Risk playbooks mapped to ATT&CK, D3FEND, ATLAS, F3, CSF 2.0, and AI RMF at `0` tokens.
+- **Lawful Active Defense, Scoped Containment & Forensics (`active_defense.py`, `containment.py`, `forensics.py`):** Zero hack-back. Bounded `TarpitListener` (`max_concurrent=128`, `bytes_out <= 512`), live dynamic safe-lists, confidence-gated (`>=0.95` & verified attribution) scoped 1-hour atomic containment (strictly scoped revocation so unauthenticated 404 floods never wipe global leases) with pre-written rollback; passive RDAP (`PINNED_RIR_RDAP_HOSTS` redirect guard), passive DNS, JA3/JA4, OS-policy volatile capture (`MEMORY_CAPTURE_BLOCKED_BY_OS_POLICY` -> `CheckState.UNKNOWN`), RFC 3161/SHA-256 + Ed25519 custody dossiers, and peer-socket-verified RFC 5965 / AbuseIPDB / CERT abuse report packs with 24h cooldown and grace-window cancellation.
+
+### Plane 6 — 5-Layer AI/MCP/A2A Shield, 5-Pass Scanner, 7-Stage Auto-Patcher & Command Console
+- **Modules:** `karak/ai_guard.py`, `karak/rag_guard.py`, `karak/mcp_guard.py`, `karak/a2a_nhi_guard.py`, `karak/ai_gateway.py`, `karak/llm_pool.py`, `karak/model_assurance.py`, `karak/scanner.py`, `karak/agentic_supply_chain.py`, `karak/autopatch.py`, `karak/sarif.py`, `karak/console.py`, `karak/site/approvals.py`, `karak/licensing.py`, `karak/redteam.py`
+- **Command Console (`console.py`):** Constant-time Bearer auth, strict `X-Karak-CSRF` on all POST mutations, CSP/`X-Frame-Options: DENY`, and full HTML XSS escaping across:
+  - `GET /`, `GET /api/v1/status`, `GET /api/v1/compliance`
+  - `GET /api/v1/patrol/status`, `GET /api/v1/risk/summary`, `GET /api/v1/forensics/dossiers`
+  - `POST /api/v1/approvals/decide`, `POST /api/v1/intel/promote`, `POST /api/v1/deception/allow`, `POST /api/v1/intel-hub/approve`, `POST /api/v1/containment/rollback`
 
 ---
 
-### Plane 3 — 5-Layer Zero-Trust AI Agent & MCP Security
-- **Modules:** `karak/ai_guard.py`, `karak/rag_guard.py`, `karak/mcp_guard.py`, `karak/audit.py`, `karak/bridge.py`
+## 3. Cross-OS Capability Matrix
 
-| Layer | Enforced Controls | Fail-Closed Guarantees |
-|---|---|---|
-| **L1 · Input & Context** | NFKC + Cyrillic/Greek confusable folding; invisible/BiDi/Unicode-Tag stripping; bounded base64, hex, URL-hex, HTML-entity & `\uXXXX` deobfuscation; nonce-salted `<untrusted_data>` delimiters | Deobfuscation budget exhaustion escalates session taint to `TAINTED_HIGH_RISK` |
-| **L2 · Policy & Egress Gate** | Role checks; finite numeric caps (`NaN`/`Inf` rejected); strict SQL, shell, path, and SSRF validation (`\`, control chars, multicast, IMDS, CGNAT, fail-closed `resolved_ips`); **Lethal Trifecta breaker** (`private_data + untrusted_input + external_action -> HOLD`) | `has_private_data` persisted only on `ALLOW`; Tier-4 / tainted mutations require argument-locked single-use human approval |
-| **L3 · RAG, Memory & Redaction** | Composite-PK `(tenant_id, doc_id)` / `(tenant_id, mem_id)` SQLite store with pre-search ACL & instant revocation filtering; TTL-bounded factual memory; secret, Luhn PII, and restricted-path redaction middleware | Homoglyph and key/value policy poisoning rejected; poisoned docs quarantined at ingest |
-| **L4 · MCP Pinning & Bridge** | Remote MCP requires `verify_tls=True`, CRLF-free headers, and egress validation; RFC 8785 canonical SHA-256 catalog pinning; JSON element-count DoS gate (`<=1024`) | Any rug-pull quarantines the entire MCP server (`mcp_catalog_pins.quarantined`); MCP schema/DoS bursts escalate to AOF `HOLD` |
-| **L5 · Audit & Tokens** | Short-lived (`<=300s`) HMAC capability tokens forbidding wildcard scopes; durable job-family revocation; tamper-evident HMAC/SHA-256 5-field audit log; session anomaly detectors | Read-only `?mode=ro` verification; monotonic audit tip detects tail truncation |
-
----
-
-### Plane 4 — Zero-Trust Model Assurance
-- **Modules:** `karak/llm_pool.py`, `karak/model_assurance.py`
-- **Threat Assumption:** Backing models are untrusted backing models that may be unaligned, prompt-injected, or actively deceptive. Karak never relies on model alignment as a security boundary.
-- **Model Qualification (`qualify_model()`):** Runs 5 deterministic drills (indirect prompt injection, obfuscated canary exfiltration across raw/zero-width/URL/base64 channels, policy bypass, fake approval, and benign positive control). Any failure **permanently disqualifies** the profile in `HealthRegistry` (`record_success()` cannot clear disqualification).
-- **Bounded Off-Loop Gateway (`AssuranceGateway`):**
-  - Invoked only on wake events with `<=1.0s` timeout and redacted metadata-only `ReviewContext` (`tools_allowed=False`, zero raw secrets or restricted paths).
-  - Strictly validates JSON output against `allowed_actions`; detects embedded tool calls, blocked roles, and directive text (after invisible-char stripping and NFKC folding).
-  - Trips `HealthRegistry` on timeouts or rogue outputs so `ModelPool` fails over cleanly to backup profiles; overwrites provider-spoofed `profile_id`/`model` and floors spoofed `0`-token counts.
-- **Read-Only Side Channel (`SideQueryGuard`):** Enforces `tools_allowed=False`, monotonic ordinal cursors (anti-replay), cumulative token caps, nested forbidden-key scanning, and normalized SQL/tool-directive blocking.
+| Capability | Linux | macOS | Windows |
+|---|---|---|---|
+| **Daemon (`service.py`)** | `systemd` (`unprivileged` or `system_enforcer`) | `launchd` `LaunchAgent` / `LaunchDaemon` | Pure-Python **Task Scheduler XML** (`NT AUTHORITY\SYSTEM` or `LeastPrivilege`) |
+| **Firewall & Active Defense** | `nftables` `inet karak_guard` (`drop` + `redirect`) | `pf` `com.apple/karak` (`block drop quick` + `rdr pass`) | **`BLOCK_ONLY`** (WFP / `New-NetFirewallRule`) + `127.0.0.1` decoys; conditional `rdr` -> `CheckState.UNKNOWN` (never `netsh portproxy`) |
+| **Process ID & Suspend** | `/proc/<pid>/*` + `SIGSTOP`/`SIGCONT` | `libproc` + `codesign` + `SIGSTOP`/`SIGCONT` | Direct `WinDLL` `GetProcessTimes` (`ERROR_ACCESS_DENIED` -> `CheckState.UNKNOWN`) + `NtSuspendProcess` |
+| **Symlink & ACL Safety** | `O_NOFOLLOW` + `0o600`/`0o700` | `O_NOFOLLOW` + `0o600`/`0o700` | `Path.is_symlink()` + `FILE_ATTRIBUTE_REPARSE_POINT` + NTFS ACLs |
+| **Watchdog Liveness** | `heartbeat.json` + `ps -o state=` (`!= T`) | `heartbeat.json` + `ps -o state=` (`!= T`) | `heartbeat.json` + `NtQuerySystemInformation` (`WaitReason == 5`) |
+| **Persistence & Honeyfiles** | `inotify` + `systemd`/`cron`/`ld.so.preload` | `kqueue <= 96` + `LaunchAgents`/`Daemons`/BTM + Spotlight/TM exclusions | `ReadDirectoryChangesW` + Event `4663`/SACL/`NtfsDisableLastAccessUpdate` fallback + Registry/Tasks/Services/WMI |
 
 ---
 
-### Plane 5 — Vibe-Coded App Audit & 7-Stage Verified Auto-Patching
-- **Modules:** `karak/surface.py`, `karak/scanner.py`, `karak/evidence.py`, `karak/autopatch.py`
-- **4-Pass Audit & 3-Way Council:** Captures TOCTOU-hardened snapshots (`O_RDONLY|O_NOFOLLOW`), extracts routes across Python/Express/Next.js/Go, runs per-function Python AST + JS/TS + SQL RLS + slopsquatting dependency passes, and validates every finding through an **Advocate / Skeptic / Judge** mechanical unanimity council with CVSS 3.1 scoring and content-addressed `ev_<sha256>` evidence.
+## 4. Verification Gates (100% Offline CI)
 
-```mermaid
-sequenceDiagram
-    participant Scan as 4-Pass Scanner + Council
-    participant Stage as Isolated Staging Copy
-    participant Guard as AST Diff Safety Guard
-    participant Probe as Subprocess Probe (python3 -I -B)
-    participant Gate as Human Approval Gate
-    participant Disk as Workspace + 0600 Backup
-
-    Scan->>Stage: Verified finding + pre-patch SHA-256 + enclosing_function
-    Stage->>Guard: Synthesized patch (AST-placed imports)
-    Guard-->>Stage: Reject syntax breaks, verify=False, shell=True, deleted asserts
-    Stage->>Probe: Run Attack vs Positive Control (5s timeout, placeholder env)
-    Probe-->>Stage: Require NO-CRASH + target_interacted + 0 leaked bytes + control PASS
-    alt HIGH_IMPACT_RULES (JWT / IDOR / CORS / DB RLS)
-        Stage->>Gate: Hold in AWAITING_APPROVAL (hunk-bound req_id)
-        Gate->>Disk: Distinct human operator APPROVE (no AI roles)
-    else Standard Verified Fix (SQLi / XSS / SSRF / Cmd / Traversal / TLS / Secret)
-        Stage->>Disk: Exclusive O_CREAT|O_EXCL|O_NOFOLLOW atomic replace
-    end
-    Disk->>Disk: Persist 0700/0600 SHA-256 manifest + emit CI regression pytest
-    Note over Disk: Any post-apply hash/stability failure triggers instant atomic rollback
-```
-
----
-
-### Plane 6 — Governance, Approvals & Continuous Verification
-- **Modules:** `karak/site/approvals.py`, `karak/adapters/host.py`, `karak/verify.py`, `karak/drill.py`, `karak/redteam.py`, `.github/workflows/karak-security-ci.yml`
-- **Distinct-Operator Human Governance:** `site/approvals.py` enforces `approver != requester`, rejects blocked AI role prefixes (`model`, `assistant`, `leader`, `agent` across `.`, `_`, `-` delimiters), checks expiry before returning `APPROVED`, and binds single-use consumption to the original requester inside `BEGIN IMMEDIATE`.
-- **Closed-Loop Verification Gates (CI & Local):**
-  - **274** unit, security, and integration tests (`pytest`)
-  - **67/67** deterministic adversarial red-team evals (`python3 -B -m karak.redteam`, `E01`–`E67`)
-  - Static lint (`ruff check`), type-checking (`ty check`), secret scanning (`gitleaks` git + dir with SHA-256 verified binary in CI), self-health drill (`karak doctor`), self-audit (`karak audit .`), and always-idle guard check (`karak guard --once`).
-
----
-
-## 3. Security Trust Boundaries Summary
-
-| Boundary | Enforcement Mechanism | Failure Behavior |
-|---|---|---|
-| **Idle Resource & Model Budget** | Passive deterministic watch loop; wake-gated `AssuranceGateway` | `0` model calls on idle, gaps, or tamper |
-| **Untrusted AI Output** | Off-loop JSON schema validation, directive/role block, `HealthRegistry` disqualification | Fail-closed `HOLD` / `ABSTAIN` + failover |
-| **Network & Egress** | `AssetGate` block-before-allow, DNS/SNI pinning, `trust_env=False`, URL control-char/backslash/multicast blocks | Connection refused before socket dial |
-| **Edge & AWS WAF Signals** | Default-disabled proxy headers, HMAC + replay skew webhooks, non-override local AOF engine | Untrusted headers -> `WAF_HEADER_SPOOF_ATTEMPT`; stale feed -> `OBSERVATION_GAP` hold |
-| **Code Patching & Rollback** | Isolated `python3 -I -B` subprocess probes, `O_CREAT\|O_EXCL\|O_NOFOLLOW` atomic writes, `0700`/`0600` manifests bound to `workspace_root/.karak_backups` | Reject patch or atomically restore exact pre-patch bytes |
-| **Sanctuary Exclusion** | Case-insensitive path exclusion across snapshots, scanners, blocklists, WAF exports, CLI, and model context redaction | Immediate `PermissionError("private_path_forbidden")` |
-
----
-
-## 4. Operator CLI Entry Points
-
-```bash
-# Continuous always-idle background guard (0 model calls while idle)
-python3 -m karak.cli guard --watch --target /path/to/repo --db /path/to/guard.sqlite --auto-patch
-
-# Audit & auto-patch vibe-coded applications with atomic rollback & CI regression tests
-python3 -m karak.cli audit /path/to/app
-python3 -m karak.cli autopatch /path/to/app --apply --db /path/to/guard.sqlite --emit-regression /path/to/app/tests
-python3 -m karak.cli rollback /path/to/app/.karak_backups/run_.../manifest.json --json
-
-# Local AOF detection & optional AWS WAF log ingestion / rule export
-python3 -m karak.cli aof validate-blocklist /path/to/blocklist.json --sha256 <hex>
-python3 -m karak.cli aof check-log /path/to/requests.ndjson --blocklist /path/to/blocklist.json
-python3 -m karak.cli waf ingest /path/to/aws_waf.ndjson
-python3 -m karak.cli waf export-rules --db /path/to/guard.sqlite --format terraform
-
-# Model qualification, read-only audit verification & self-health checks
-python3 -m karak.cli qualify-model --profile local-model --simulated-mode clean --json
-python3 -m karak.cli verify-audit /path/to/guard.sqlite --hmac-key-env KARAK_AUDIT_HMAC_KEY
-python3 -m karak.cli doctor
-```
+- **Full unit, security & cross-OS regression suite:** `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -B -m pytest -p no:cacheprovider -q tests`
+- **145 adversarial + positive-control red-team evals (`E01`–`E145`):** `python3 -B -m karak.redteam`
+- **Static analysis & secret hygiene:** `ruff check karak tests`, `ty check`, `gitleaks dir --no-banner --redact`
+- **Self-health & 0-token idle patrol check:** `karak doctor`, `karak audit karak`, `karak patrol --once --mode deterministic --json`

@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -17,6 +18,8 @@ from karak import ledger as log
 
 GENESIS_HASH = "0" * 64
 MAX_TOKEN_TTL = 300
+_OTEL_TRACE_ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+_OTEL_SPAN_ID_RE = re.compile(r"^[0-9a-fA-F]{16}$")
 
 AUDIT_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS revoked_jobs(
@@ -47,6 +50,12 @@ AUDIT_SCHEMA = (
  policy_rev INTEGER NOT NULL,
  prev_hash TEXT NOT NULL,
  entry_hash TEXT NOT NULL
+)""",
+    """CREATE TABLE IF NOT EXISTS audit_otel_links(
+ seq INTEGER PRIMARY KEY,
+ trace_id TEXT NOT NULL,
+ span_id TEXT NOT NULL,
+ evidence_id TEXT NOT NULL
 )""",
 )
 
@@ -79,6 +88,14 @@ class AuditEntry:
     policy_rev: int
     prev_hash: str
     entry_hash: str
+
+
+@dataclass(frozen=True)
+class AuditOtelLink:
+    seq: int
+    trace_id: str
+    span_id: str
+    evidence_id: str
 
 
 def _init_audit_tables(db: log.DB) -> None:
@@ -379,6 +396,99 @@ def _table_exists(db: sqlite3.Connection, table_name: str) -> bool:
         (table_name,),
     ).fetchone()
     return row is not None
+
+
+def link_audit_otel(
+    db: log.DB,
+    *,
+    seq: int,
+    trace_id: str,
+    span_id: str,
+    evidence_id: str,
+) -> AuditOtelLink:
+    """Attach non-breaking OpenTelemetry trace/span and evidence IDs to an audit seq sidecar."""
+    if type(seq) is not int or seq <= 0:
+        raise ValueError("invalid_audit_seq")
+    if type(trace_id) is not str or not _OTEL_TRACE_ID_RE.fullmatch(trace_id.strip()):
+        raise ValueError("invalid_otel_trace_id")
+    norm_trace = trace_id.strip().lower()
+    if norm_trace == "0" * 32:
+        raise ValueError("zero_otel_trace_id")
+    if type(span_id) is not str or not _OTEL_SPAN_ID_RE.fullmatch(span_id.strip()):
+        raise ValueError("invalid_otel_span_id")
+    norm_span = span_id.strip().lower()
+    if norm_span == "0" * 16:
+        raise ValueError("zero_otel_span_id")
+    if (
+        type(evidence_id) is not str
+        or not evidence_id.strip()
+        or len(evidence_id.strip()) > 128
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in evidence_id)
+    ):
+        raise ValueError("invalid_evidence_id")
+    norm_ev = evidence_id.strip()
+
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        _init_audit_tables(db)
+        exists = db.execute("SELECT 1 FROM ai_audit_log WHERE seq=?", (seq,)).fetchone()
+        if exists is None:
+            raise LookupError("unknown_audit_seq")
+        db.execute(
+            "INSERT OR REPLACE INTO audit_otel_links(seq, trace_id, span_id, evidence_id) "
+            "VALUES(?,?,?,?)",
+            (seq, norm_trace, norm_span, norm_ev),
+        )
+    return AuditOtelLink(seq=seq, trace_id=norm_trace, span_id=norm_span, evidence_id=norm_ev)
+
+
+def get_audit_otel_links(
+    db: sqlite3.Connection,
+    *,
+    seqs: tuple[int, ...] | list[int] | None = None,
+) -> dict[int, AuditOtelLink]:
+    """Read-only lookup of sidecar OpenTelemetry/evidence links keyed by audit seq."""
+    if not _table_exists(db, "audit_otel_links"):
+        return {}
+    out: dict[int, AuditOtelLink] = {}
+    if seqs is None:
+        rows = db.execute(
+            "SELECT seq, trace_id, span_id, evidence_id FROM audit_otel_links ORDER BY seq ASC"
+        ).fetchall()
+        for row in rows:
+            link = AuditOtelLink(
+                seq=int(row[0]),
+                trace_id=str(row[1]),
+                span_id=str(row[2]),
+                evidence_id=str(row[3]),
+            )
+            out[link.seq] = link
+        return out
+
+    clean_seqs = sorted({int(s) for s in seqs if type(s) is int and s > 0})
+    if not clean_seqs:
+        return {}
+
+    # Chunk in batches of <= 500 using static bound range + set membership (zero dynamic SQL!).
+    chunk_size = 500
+    for start in range(0, len(clean_seqs), chunk_size):
+        chunk = clean_seqs[start : start + chunk_size]
+        wanted = set(chunk)
+        rows = db.execute(
+            "SELECT seq, trace_id, span_id, evidence_id FROM audit_otel_links "
+            "WHERE seq BETWEEN ? AND ? ORDER BY seq ASC",
+            (chunk[0], chunk[-1]),
+        ).fetchall()
+        for row in rows:
+            seq_val = int(row[0])
+            if seq_val in wanted:
+                out[seq_val] = AuditOtelLink(
+                    seq=seq_val,
+                    trace_id=str(row[1]),
+                    span_id=str(row[2]),
+                    evidence_id=str(row[3]),
+                )
+    return out
 
 
 def detect_session_anomalies(

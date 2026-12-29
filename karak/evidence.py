@@ -45,6 +45,41 @@ class Reachability(str, enum.Enum):
     RUNTIME_OBSERVED = "runtime_observed"
 
 
+_REACHABILITY_WEIGHT: dict[Reachability, float] = {
+    Reachability.DECLARED: 0.4,
+    Reachability.RESOLVED: 0.65,
+    Reachability.SYMBOL_MATCHED: 0.85,
+    Reachability.RUNTIME_OBSERVED: 1.0,
+}
+
+
+def compute_ctem_priority(
+    asset_criticality: float,
+    *,
+    in_cisa_kev: bool,
+    epss_score: float,
+    reachability: Reachability,
+) -> tuple[float, str]:
+    """Compute bounded CTEM risk priority (0..100) combining criticality, KEV, EPSS, and reachability."""
+    if not math.isfinite(asset_criticality) or not (0.1 <= asset_criticality <= 10.0):
+        raise ValueError("asset_criticality must be finite in [0.1, 10.0]")
+    if not math.isfinite(epss_score) or not (0.0 <= epss_score <= 1.0):
+        raise ValueError("epss_score must be finite in [0.0, 1.0]")
+    kev_mult = 3.0 if in_cisa_kev else 1.0
+    reach_w = _REACHABILITY_WEIGHT[reachability]
+    raw = asset_criticality * kev_mult * (0.5 + epss_score) * reach_w * (100.0 / 45.0)
+    score = round(max(0.0, min(100.0, raw)), 2)
+    if score >= 70.0:
+        tier = "P0_IMMEDIATE"
+    elif score >= 45.0:
+        tier = "P1_URGENT"
+    elif score >= 20.0:
+        tier = "P2_ELEVATED"
+    else:
+        tier = "P3_NORMAL"
+    return score, tier
+
+
 _CONFIDENCE_RANK = {
     Confidence.INFERRED: 1,
     Confidence.DERIVED: 2,
@@ -368,13 +403,22 @@ KG_SCHEMA = (
 )""",
 )
 
-KG_NODE_KINDS = frozenset({
-    "Asset", "Route", "Dependency", "Finding", "Hypothesis",
-    "Patch", "DetectionFired", "DefenseAction",
+ASSET_TRUTH_KINDS = frozenset({"Asset", "Route", "Dependency"})
+EXPLORATION_KINDS = frozenset({
+    "Hypothesis", "Finding", "DetectionFired", "DefenseAction", "Patch",
 })
+ASSET_TRUTH_ALLOWED_AUTHORITIES = frozenset({
+    Authority.SHIPPED_ARTIFACT,
+    Authority.CONTROLLED_REPLAY,
+})
+_UNTRUSTED_TRUTH_SOURCES = frozenset({
+    "llm", "model", "assistant", "agent", "hypothesis", "osint", "untrusted",
+})
+
+KG_NODE_KINDS = ASSET_TRUTH_KINDS | EXPLORATION_KINDS
 KG_EDGE_KINDS = frozenset({
     "EXPOSES", "DEPENDS_ON", "AFFECTS", "VALIDATES", "PATCHES",
-    "DETECTED", "USES_RULE", "REGRESSES",
+    "DETECTED", "USES_RULE", "REGRESSES", "ANCHORS",
 })
 
 
@@ -383,9 +427,56 @@ def _init_kg(db: log.DB) -> None:
         db.execute(stmt)
 
 
-def kg_upsert_node(db: log.DB, kind: str, natural_id: str, props: dict[str, Any], now: int) -> str:
+def graph_layer_for_kind(kind: str) -> str:
+    """Return the Dual-Graph layer ('asset_truth' or 'exploration') for a KG node kind."""
+    if kind in ASSET_TRUTH_KINDS:
+        return "asset_truth"
+    if kind in EXPLORATION_KINDS:
+        return "exploration"
+    raise ValueError(f"invalid node kind: {kind!r}")
+
+
+def _enforce_dual_graph_write(
+    *,
+    kind: str,
+    authority: Authority,
+    confidence: Confidence,
+    source_kind: str = "internal",
+) -> None:
+    if not isinstance(authority, Authority) or not isinstance(confidence, Confidence):
+        raise ValueError("invalid authority or confidence")
+    if kind in ASSET_TRUTH_KINDS:
+        src_norm = str(source_kind or "").strip().lower()
+        if src_norm in _UNTRUSTED_TRUTH_SOURCES:
+            raise PermissionError("asset_truth_cannot_be_mutated_by_untrusted_source")
+        if authority not in ASSET_TRUTH_ALLOWED_AUTHORITIES or confidence != Confidence.OBSERVED:
+            raise PermissionError(
+                "asset_truth_requires_shipped_artifact_or_controlled_replay_and_observed_confidence"
+            )
+
+
+def kg_upsert_node(
+    db: log.DB,
+    kind: str,
+    natural_id: str,
+    props: dict[str, Any],
+    now: int,
+    *,
+    authority: Authority | None = None,
+    confidence: Confidence | None = None,
+    source_kind: str = "internal",
+) -> str:
     if kind not in KG_NODE_KINDS or not natural_id:
         raise ValueError("invalid node")
+    if authority is not None or confidence is not None:
+        if authority is None or confidence is None:
+            raise ValueError("both authority and confidence are required when enforcing graph provenance")
+        _enforce_dual_graph_write(
+            kind=kind,
+            authority=authority,
+            confidence=confidence,
+            source_kind=source_kind,
+        )
     node_key = f"{kind}::{hashlib.sha256(natural_id.encode('utf-8')).hexdigest()[:24]}"
     payload = json.dumps(props, sort_keys=True, separators=(",", ":"))
     with db:
@@ -398,6 +489,104 @@ def kg_upsert_node(db: log.DB, kind: str, natural_id: str, props: dict[str, Any]
             (node_key, kind, payload, now, now),
         )
     return node_key
+
+
+def record_graph_node(
+    db: log.DB,
+    *,
+    kind: str,
+    natural_id: str,
+    props: dict[str, Any],
+    now: int,
+    authority: Authority,
+    confidence: Confidence,
+    anchors: tuple[str, ...] = (),
+    source_kind: str = "internal",
+) -> str:
+    """Dual-Graph provenance-enforced node writer.
+
+    - ASSET_TRUTH_KINDS (Asset, Route, Dependency) may ONLY be created/updated with
+      Authority.SHIPPED_ARTIFACT or Authority.CONTROLLED_REPLAY and Confidence.OBSERVED
+      (never by LLM hypotheses or OSINT).
+    - EXPLORATION_KINDS (Hypothesis, Finding, DetectionFired, DefenseAction, Patch) may
+      record exploration state and link to Asset Truth nodes via ANCHORS edges.
+    """
+    if kind not in KG_NODE_KINDS or type(natural_id) is not str or not natural_id.strip():
+        raise ValueError("invalid node")
+    if type(now) is not int or not 0 <= now < 2**63:
+        raise ValueError("invalid clock")
+    if not isinstance(props, dict):
+        raise ValueError("props must be dict")
+    _enforce_dual_graph_write(
+        kind=kind,
+        authority=authority,
+        confidence=confidence,
+        source_kind=source_kind,
+    )
+    clean_anchors = tuple(sorted({a.strip() for a in anchors if type(a) is str and a.strip()}))
+    layer = graph_layer_for_kind(kind)
+    enriched_props = dict(props)
+    enriched_props["_graph_layer"] = layer
+    enriched_props["_authority"] = authority.value
+    enriched_props["_confidence"] = confidence.value
+    enriched_props["_source_kind"] = str(source_kind or "internal").strip().lower()
+    if clean_anchors:
+        enriched_props["_anchors"] = list(clean_anchors)
+
+    node_key = f"{kind}::{hashlib.sha256(natural_id.encode('utf-8')).hexdigest()[:24]}"
+    payload = json.dumps(enriched_props, sort_keys=True, separators=(",", ":"))
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        _init_kg(db)
+        db.execute(
+            "INSERT INTO kg_nodes(node_key, kind, props_json, created_at, updated_at) "
+            "VALUES(?,?,?,?,?) "
+            "ON CONFLICT(node_key) DO UPDATE SET props_json=excluded.props_json, updated_at=excluded.updated_at",
+            (node_key, kind, payload, now, now),
+        )
+        if layer == "exploration" and clean_anchors:
+            edge_payload = json.dumps(
+                {"authority": authority.value, "confidence": confidence.value, "ts": now},
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            for anchor_key in clean_anchors:
+                db.execute(
+                    "INSERT INTO kg_edges(src_key, rel, dst_key, props_json, created_at) "
+                    "VALUES(?,?,?,?,?) "
+                    "ON CONFLICT(src_key, rel, dst_key) DO UPDATE SET props_json=excluded.props_json",
+                    (node_key, "ANCHORS", anchor_key, edge_payload, now),
+                )
+    return node_key
+
+
+def get_graph_node(db: log.DB, node_key: str) -> dict[str, Any] | None:
+    """Fetch a stored KG node along with its graph layer and outgoing ANCHORS targets."""
+    has_nodes = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='kg_nodes'"
+    ).fetchone()
+    if has_nodes is None:
+        return None
+    row = db.execute(
+        "SELECT node_key, kind, props_json, created_at, updated_at FROM kg_nodes WHERE node_key=?",
+        (node_key,),
+    ).fetchone()
+    if row is None:
+        return None
+    anchor_rows = db.execute(
+        "SELECT dst_key FROM kg_edges WHERE src_key=? AND rel='ANCHORS' ORDER BY dst_key ASC",
+        (node_key,),
+    ).fetchall()
+    kind = str(row[1])
+    return {
+        "node_key": str(row[0]),
+        "kind": kind,
+        "layer": graph_layer_for_kind(kind),
+        "props": json.loads(str(row[2])),
+        "created_at": int(row[3]),
+        "updated_at": int(row[4]),
+        "anchors": tuple(str(r[0]) for r in anchor_rows),
+    }
 
 
 def kg_upsert_edge(

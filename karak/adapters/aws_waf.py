@@ -46,6 +46,14 @@ _SENSITIVE_HEADER_NAMES = frozenset({
 _IMDS_V4_NET = ipaddress.ip_network("169.254.0.0/16")
 _IMDS_V6_NET = ipaddress.ip_network("fd00:ec2::/32")
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_IPV4_EMBEDDED_V6_NETS = (
+    ipaddress.ip_network("::ffff:0:0/96"),
+    ipaddress.ip_network("::ffff:0:0:0/96"),
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+    ipaddress.ip_network("2002::/16"),
+    ipaddress.ip_network("2001::/32"),
+)
 
 
 @dataclass(frozen=True)
@@ -307,7 +315,7 @@ def ingest_aws_waf_log_file(
     if p.is_symlink() or surface.is_private_path(p.resolve(strict=False)):
         raise ValueError("symlink_or_private_waf_log_rejected")
 
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = -1
     try:
         fd = os.open(str(p), flags)
@@ -316,7 +324,15 @@ def ingest_aws_waf_log_file(
             raise ValueError("waf_log_not_regular_file")
         if st.st_size > max_bytes:
             raise ValueError("waf_log_oversize")
-        raw = os.read(fd, max_bytes + 1)
+        chunks: list[bytes] = []
+        remaining = max_bytes + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
     finally:
         if fd >= 0:
             os.close(fd)
@@ -566,6 +582,19 @@ def _validate_public_export_ip_or_cidr(raw: str) -> tuple[str | None, int | None
             net = ipaddress.ip_network(pat, strict=False)
         except ValueError:
             return None, None
+        if isinstance(net, ipaddress.IPv6Network):
+            # Reject or unwrap IPv4-mapped, NAT64, 6to4, and Teredo prefixes that embed IPv4 targets.
+            if any(net.overlaps(emb) for emb in _IPV4_EMBEDDED_V6_NETS):
+                if net.prefixlen == 128:
+                    unwrapped = network_guard._unwrap_ip(net.network_address)
+                    if isinstance(unwrapped, ipaddress.IPv6Address):
+                        # Teredo (2001::/32) client IPv4 is inverted last 32 bits; reject embedded tunnels safely.
+                        return None, None
+                    ok_u, _ = gate.evaluate(unwrapped.compressed)
+                    if not ok_u:
+                        return None, None
+                    return f"{unwrapped.compressed}/32", 4
+                return None, None
         if (
             not net.is_global
             or net.is_private
@@ -586,6 +615,8 @@ def _validate_public_export_ip_or_cidr(raw: str) -> tuple[str | None, int | None
 
     ip_obj = network_guard._parse_ip_safe(pat)
     if ip_obj is None:
+        return None, None
+    if isinstance(ip_obj, ipaddress.IPv6Address) and any(ip_obj in emb for emb in _IPV4_EMBEDDED_V6_NETS):
         return None, None
     ok, _ = gate.evaluate(ip_obj.compressed)
     if not ok:
@@ -738,13 +769,25 @@ def export_aws_waf_rules(
 
     if output_path is not None:
         out_p = Path(output_path)
-        if out_p.is_symlink() or surface.is_private_path(out_p.resolve(strict=False)):
+        if surface.is_private_path(out_p) or out_p.is_symlink() or surface.is_private_path(out_p.resolve(strict=False)):
             raise PermissionError("private_path_forbidden")
         out_p.parent.mkdir(parents=True, exist_ok=True)
         tmp_p = out_p.with_name(f".{out_p.name}.karak_tmp_{uuid4().hex[:10]}")
-        fd = os.open(str(tmp_p), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        fd = os.open(
+            str(tmp_p),
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0),
+            0o600,
+        )
         try:
-            os.write(fd, rendered.encode("utf-8"))
+            encoded = rendered.encode("utf-8")
+            view = memoryview(encoded)
+            written = 0
+            while written < len(view):
+                n = os.write(fd, view[written:])
+                if n <= 0:
+                    raise OSError("short_write_failed")
+                written += n
+            os.fsync(fd)
             os.close(fd)
             fd = -1
             os.replace(tmp_p, out_p)

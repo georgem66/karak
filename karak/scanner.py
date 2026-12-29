@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from karak import agentic_supply_chain
 from karak import evidence as ev
 from karak import rag_guard as rg
 from karak import surface as sf
@@ -72,6 +73,20 @@ _ENABLE_RLS_RE = re.compile(
 _OPEN_POLICY_RE = re.compile(
     r"CREATE\s+POLICY\s+[^\n;]+?(?:USING|WITH\s+CHECK)\s*\(\s*true\s*\)",
     re.IGNORECASE | re.DOTALL,
+)
+_SUPERFICIAL_AUTH_RLS_RE = re.compile(
+    r"CREATE\s+POLICY\s+[^\n;]+?(?:USING|WITH\s+CHECK)\s*\(\s*"
+    r"(?:auth\.role\s*\(\s*\)\s*=\s*'authenticated'|auth\.uid\s*\(\s*\)\s+IS\s+NOT\s+NULL)\s*\)",
+    re.IGNORECASE | re.DOTALL,
+)
+_CLIENT_EXPOSED_SERVICE_KEY_RE = re.compile(
+    r"""(?i)\b((?:NEXT_PUBLIC|VITE|REACT_APP|PUBLIC)_[A-Z0-9_]*(?:SERVICE_ROLE|SECRET|PRIVATE|ADMIN)[A-Z0-9_]*)\b"""
+)
+_CLIENT_PRICE_TRUST_RE = re.compile(
+    r"""(?i)(?:amount|unit_amount|price)\s*:\s*(?:req\.body|body|payload|request\.json)\.(?:amount|price|total|unit_amount)\b"""
+)
+_STRIPE_WEBHOOK_ROUTE_RE = re.compile(
+    r"""(?i)(?:stripe[_-]?webhook|/webhooks?/stripe)"""
 )
 _ANON_GRANT_RE = re.compile(
     r"GRANT\s+(?:ALL|INSERT|UPDATE|DELETE|SELECT)[^;]+?\bTO\s+(?:anon|public)\b",
@@ -803,6 +818,60 @@ def _scan_secrets_and_cors(rel: str, content: str) -> list[CandidateFinding]:
                 )
             )
 
+        # Exposed client-side service_role / privileged secret env var in frontend bundles
+        m_pub = _CLIENT_EXPOSED_SERVICE_KEY_RE.search(line)
+        if m_pub and not stripped_line.startswith(("#", "//", "'", '"')):
+            var_pub = m_pub.group(1)
+            findings.append(
+                CandidateFinding(
+                    rule_id="client_exposed_service_key",
+                    cwe="CWE-798",
+                    title=f"Privileged secret/service_role key exposed via public client prefix '{var_pub}'",
+                    file=rel, line=idx, end_line=idx, evidence_snippet=var_pub,
+                    entry_point=f"{rel}:{idx} client bundle env var",
+                    payload_or_workflow="Browser bundle ships privileged service_role key bypassing all Supabase RLS policies",
+                    impacted_target="full_database_and_auth",
+                    deterministic_fix="Remove NEXT_PUBLIC_/VITE_/REACT_APP_ prefix, keep service_role keys server-only, and rotate immediately.",
+                    cvss_metrics=dict(av="N", ac="L", pr="N", ui="N", scope="C", c="H", i="H", a="L"),
+                    auto_patchable=False,
+                )
+            )
+
+        # Client-side pricing / payment amount trust & unverified Stripe webhooks
+        if Path(rel).suffix.lower() in _JS_EXTENSIONS:
+            if _CLIENT_PRICE_TRUST_RE.search(line):
+                findings.append(
+                    CandidateFinding(
+                        rule_id="client_side_pricing_trust",
+                        cwe="CWE-840",
+                        title="Payment/checkout amount trusted directly from client request body",
+                        file=rel, line=idx, end_line=idx, evidence_snippet=line.strip(),
+                        entry_point=f"{rel}:{idx} checkout/payment route",
+                        payload_or_workflow="Attacker rewrites request body amount from $100 to $0.01 before payment gateway call",
+                        impacted_target="billing_integrity",
+                        deterministic_fix="Look up canonical product price server-side from catalog/DB; never trust client-supplied amount.",
+                        cvss_metrics=dict(av="N", ac="L", pr="L", ui="N", scope="U", c="N", i="H", a="N"),
+                        auto_patchable=False,
+                    )
+                )
+            if _STRIPE_WEBHOOK_ROUTE_RE.search(line) and not re.search(
+                r"\b(?:constructEvent|construct_event|verifyWebhookSignature|timingSafeEqual)\b", content
+            ):
+                findings.append(
+                    CandidateFinding(
+                        rule_id="unverified_payment_webhook",
+                        cwe="CWE-345",
+                        title="Stripe/payment webhook route lacks cryptographic signature verification",
+                        file=rel, line=idx, end_line=idx, evidence_snippet=line.strip(),
+                        entry_point=f"{rel}:{idx} payment webhook",
+                        payload_or_workflow="Attacker forges checkout.session.completed event to grant paid access for free",
+                        impacted_target="billing_and_entitlements",
+                        deterministic_fix="Verify Stripe-Signature with stripe.webhooks.constructEvent(rawBody, sig, secret) before processing.",
+                        cvss_metrics=dict(av="N", ac="L", pr="N", ui="N", scope="U", c="N", i="H", a="N"),
+                        auto_patchable=False,
+                    )
+                )
+
         # JS/TS DOM XSS
         if Path(rel).suffix.lower() in _JS_EXTENSIONS and _JS_XSS_RE.search(line):
             findings.append(
@@ -1105,6 +1174,24 @@ def _scan_sql_rls(rel: str, content: str) -> list[CandidateFinding]:
             )
         )
 
+    for m in _SUPERFICIAL_AUTH_RLS_RE.finditer(content):
+        line_no = content[: m.start()].count("\n") + 1
+        end_line = content[: m.end()].count("\n") + 1
+        findings.append(
+            CandidateFinding(
+                rule_id="superficial_rls_authenticated_only",
+                cwe="CWE-863",
+                title="Superficial RLS policy allows ANY authenticated user to access every tenant's rows",
+                file=rel, line=line_no, end_line=end_line,
+                evidence_snippet="\n".join(lines[line_no - 1 : end_line]).strip(),
+                entry_point=f"{rel}:{line_no} superficial RLS policy",
+                payload_or_workflow="Any logged-in user dumps all other users' rows because policy checks auth.role()='authenticated' without auth.uid() = owner_id",
+                impacted_target="multi_tenant_database",
+                deterministic_fix="Replace auth.role() = 'authenticated' / auth.uid() IS NOT NULL with auth.uid() = owner_id.",
+                cvss_metrics=dict(av="N", ac="L", pr="L", ui="N", scope="U", c="H", i="H", a="N"),
+            )
+        )
+
     for m in _ANON_GRANT_RE.finditer(content):
         line_no = content[: m.start()].count("\n") + 1
         findings.append(
@@ -1243,6 +1330,7 @@ def scan_workspace(
             candidates.extend(_scan_sql_rls(rel, content))
 
     candidates.extend(_scan_dependencies_slopsquatting(snapshot, known_valid_packages))
+    candidates.extend(agentic_supply_chain.scan_agentic_supply_chain(snapshot))
 
     validated: list[VerifiedFinding] = []
     uncertain: list[VerifiedFinding] = []

@@ -7,6 +7,7 @@ from __future__ import annotations
 import enum
 import re
 import sqlite3
+import threading
 import unicodedata
 from dataclasses import dataclass
 from urllib.parse import unquote
@@ -21,6 +22,8 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("gcp_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b")),
     ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b")),
+    ("openrouter_key", re.compile(r"\bsk-or-v1-[A-Za-z0-9]{20,}\b")),
+    ("xai_key", re.compile(r"\bxai-[A-Za-z0-9_-]{20,}\b")),
     ("openai_key", re.compile(r"\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b")),
     ("stripe_key", re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b")),
     ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
@@ -30,6 +33,29 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("db_uri_secret", re.compile(r"(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp)://[^/\s:@]+:[^/\s@]+@")),
     ("ssn", re.compile(r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b")),
 )
+
+_DYNAMIC_SECRETS_LOCK = threading.Lock()
+_DYNAMIC_SECRETS: set[str] = set()
+
+
+def register_dynamic_secret(secret: str) -> None:
+    """Register a runtime secret value (e.g. from KeyVault SecretBox) for automatic redaction."""
+    if type(secret) is str and len(secret) >= 4:
+        with _DYNAMIC_SECRETS_LOCK:
+            _DYNAMIC_SECRETS.add(secret)
+
+
+def unregister_dynamic_secret(secret: str) -> None:
+    """Remove a previously registered dynamic secret from the runtime redaction set."""
+    if type(secret) is str:
+        with _DYNAMIC_SECRETS_LOCK:
+            _DYNAMIC_SECRETS.discard(secret)
+
+
+def clear_dynamic_secrets() -> None:
+    """Clear all dynamically registered runtime secrets (primarily for test isolation)."""
+    with _DYNAMIC_SECRETS_LOCK:
+        _DYNAMIC_SECRETS.clear()
 
 _CARD_CANDIDATE_RE = re.compile(r"\b(?:\d[ -]*?){13,19}\b")
 
@@ -131,8 +157,20 @@ def redact_pii_and_secrets(text: str, *, extra_secrets: tuple[str, ...] = ()) ->
     )
     hits: list[str] = []
 
-    for secret in extra_secrets:
-        if type(secret) is str and len(secret) >= 4 and secret in out:
+    with _DYNAMIC_SECRETS_LOCK:
+        dynamic_snapshot = list(_DYNAMIC_SECRETS)
+
+    combined_set: set[str] = set()
+    for s in extra_secrets:
+        if type(s) is str and len(s) >= 4:
+            combined_set.add(s)
+    for s in dynamic_snapshot:
+        if type(s) is str and len(s) >= 4:
+            combined_set.add(s)
+    combined_secrets: list[str] = list(combined_set)
+    combined_secrets.sort(key=len, reverse=True)
+    for secret in combined_secrets:
+        if secret in out:
             out = out.replace(secret, "[REDACTED:SECRET]")
             hits.append("explicit_secret")
 
@@ -152,6 +190,11 @@ def redact_pii_and_secrets(text: str, *, extra_secrets: tuple[str, ...] = ()) ->
     return RedactionResult(text=out, findings=tuple(sorted(set(hits))))
 
 
+_MACOS_SYSTEM_PRIVATE_RE = re.compile(
+    r"(?<![A-Za-z0-9_./\\-])/private/(tmp|var|etc)(/|$|(?=[\s\"'<>()\[\]{},;:]))",
+    re.IGNORECASE,
+)
+
 _PRIVATE_PATH_RE = re.compile(
     r"(?:(?<![A-Za-z0-9_])[A-Za-z0-9_.~:-]*(?:[/\\]+[A-Za-z0-9_.~:-]+)*[/\\]+private(?:[/\\]+[^\s\"'<>()\[\]{},;:]*)?"
     r"|(?<![A-Za-z0-9_./\\-])private[/\\]+[^\s\"'<>()\[\]{},;:]*)",
@@ -159,12 +202,36 @@ _PRIVATE_PATH_RE = re.compile(
 )
 
 
+def _normalize_macos_system_private(text: str) -> str:
+    """Normalize anchored macOS system paths /private/(tmp|var|etc)(/|$) -> /\\1\\2.
+
+    Preserves actionable forensic paths like /private/tmp/amos_dropper while leaving
+    sanctuary paths (e.g. /repo/private/... and /private/tmp/private/...) to be
+    strictly redacted by _PRIVATE_PATH_RE.
+    """
+
+    def _replace(match: re.Match[str]) -> str:
+        start = match.start()
+        # Do not rewrite Windows drive-letter paths like C:/private/tmp.
+        if (
+            start >= 2
+            and text[start - 1] == ":"
+            and text[start - 2].isalpha()
+            and (start == 2 or not text[start - 3].isalnum())
+        ):
+            return match.group(0)
+        return f"/{match.group(1)}{match.group(2)}"
+
+    return _MACOS_SYSTEM_PRIVATE_RE.sub(_replace, text)
+
+
 def sanitize_for_model_context(text: str, *, extra_secrets: tuple[str, ...] = ()) -> str:
     """Redact PII/secrets and strip any /private/ or private/ path tokens before model/alert/audit use."""
     redacted = redact_pii_and_secrets(text, extra_secrets=extra_secrets).text
-    cleaned = _PRIVATE_PATH_RE.sub("[REDACTED:PRIVATE_PATH]", redacted)
+    normalized = _normalize_macos_system_private(redacted)
+    cleaned = _PRIVATE_PATH_RE.sub("[REDACTED:PRIVATE_PATH]", normalized)
     if "%" in cleaned:
-        unquoted = unquote(unquote(cleaned))
+        unquoted = _normalize_macos_system_private(unquote(unquote(cleaned)))
         if _PRIVATE_PATH_RE.search(unquoted):
             cleaned = _PRIVATE_PATH_RE.sub("[REDACTED:PRIVATE_PATH]", unquoted)
     return cleaned
