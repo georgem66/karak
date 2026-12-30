@@ -844,3 +844,209 @@ def test_v5_cli_openai_compatible_v1_normalization_and_uncensored_hydration(
         assert eng.triage_engine.cloud_pool is not None
         profs = eng.triage_engine.cloud_pool.profiles
         assert any(p.model == "deepseek-v4.1-flash-unlocked-free" and p.uncensored is True for p in profs)
+
+
+def test_v5_cli_provider_add_skips_stdin_keyless_local_gemini_braces_and_watch_on_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regressions for #83/#79/#82:
+    - `provider add --no-api-key` and `ollama`/`local_openai` NEVER read piped stdin as Bearer token.
+    - Keyless `openai_compatible` hydrates into FULL_AUTONOMOUS and sends zero Authorization header.
+    - Gemini `{bad}` template and `?key=` query strings return clean JSON errors (no uncaught KeyError).
+    - `patrol --watch` passes an `on_error` handler writing sanitized JSON errors to stderr."""
+    import io
+    import socket
+    import sqlite3
+    import sys
+
+    import httpx
+
+    state_dir = tmp_path / "karak_stdin_guard"
+    rc_i, _ = _run_cli_json(
+        capsys,
+        ["init", "--state-dir", str(state_dir), "--non-interactive", "--no-os-keyring", "--json"],
+    )
+    assert rc_i == 0
+
+    # 1. Piped stdin MUST NOT be hijacked when `--no-api-key` is passed on `openai_compatible`.
+    monkeypatch.setattr(sys, "stdin", io.StringIO("accidental-piped-stdin-payload\n"))
+    rc_ok, added = _run_cli_json(
+        capsys,
+        [
+            "provider",
+            "add",
+            "--state-dir",
+            str(state_dir),
+            "--provider",
+            "openai_compatible",
+            "--base-url",
+            "https://api.bypassed.sh/v1",
+            "--model",
+            "deepseek-v4.1-flash-unlocked-free",
+            "--no-api-key",
+            "--uncensored",
+        ],
+    )
+    assert rc_ok == 0 and added["allow_keyless"] is True
+
+    # 2. Piped stdin MUST NOT be hijacked for `ollama` or `local_openai` (and bare origin normalizes!).
+    monkeypatch.setattr(sys, "stdin", io.StringIO("accidental-piped-stdin-payload\n"))
+    rc_ol, _ = _run_cli_json(
+        capsys,
+        ["provider", "add", "--state-dir", str(state_dir), "--provider", "ollama", "--model", "llama3.2"],
+    )
+    assert rc_ol == 0
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("accidental-piped-stdin-payload\n"))
+    rc_lo, added_lo = _run_cli_json(
+        capsys,
+        [
+            "provider",
+            "add",
+            "--state-dir",
+            str(state_dir),
+            "--provider",
+            "local_openai",
+            "--base-url",
+            "http://127.0.0.1:8000",
+            "--model",
+            "dolphin-llama3",
+        ],
+    )
+    assert rc_lo == 0
+    assert added_lo["base_url"] == "http://127.0.0.1:8000/v1/chat/completions"
+
+    # Verify vault stored placeholders (NOT piped stdin!).
+    v = cli._open_cli_vault(state_dir, use_os_keyring=True)
+    k_compat = v.get_provider_key("openai_compatible")
+    k_ol = v.get_provider_key("ollama")
+    k_lo = v.get_provider_key("local_openai")
+    assert k_compat is not None and k_compat.reveal() == "keyless-free-tier"
+    assert k_ol is not None and k_ol.reveal() == "local-no-key"
+    assert k_lo is not None and k_lo.reveal() == "local-no-key"
+
+    # 3. `--no-api-key` on non-`openai_compatible` remote provider rejects cleanly without reading stdin.
+    monkeypatch.setattr(sys, "stdin", io.StringIO("accidental-piped-stdin-payload\n"))
+    rc_rej, err_rej = _run_cli_json(
+        capsys,
+        ["provider", "add", "--state-dir", str(state_dir), "--provider", "openai", "--no-api-key"],
+    )
+    assert rc_rej == 1 and err_rej["error"] == "api_key_required"
+
+    # 4. Gemini `{bad}` template & query-string URLs return structured JSON errors (zero uncaught KeyError).
+    monkeypatch.setenv("KARAK_TEST_GEM_KEY", "test-gem-key-value-12345")
+    rc_gem, err_gem = _run_cli_json(
+        capsys,
+        [
+            "provider",
+            "add",
+            "--state-dir",
+            str(state_dir),
+            "--provider",
+            "gemini",
+            "--api-key-env",
+            "KARAK_TEST_GEM_KEY",
+            "--base-url",
+            "https://generativelanguage.googleapis.com/v1beta/models/{bad}:generateContent",
+        ],
+    )
+    assert rc_gem == 1 and "invalid_provider_base_url_template" in err_gem["error"]
+
+    rc_q, err_q = _run_cli_json(
+        capsys,
+        [
+            "provider",
+            "add",
+            "--state-dir",
+            str(state_dir),
+            "--provider",
+            "openai_compatible",
+            "--base-url",
+            "https://api.example.com/v1?key=leaked",
+            "--no-api-key",
+        ],
+    )
+    assert rc_q == 1 and "provider_base_url_query_or_fragment_forbidden" in err_q["error"]
+
+    # 5. Hydrated keyless `openai_compatible` executes L1 triage in FULL_AUTONOMOUS with NO Authorization header!
+    seen_hdrs: list[dict[str, str]] = []
+
+    def _mock_compat(req: httpx.Request) -> httpx.Response:
+        seen_hdrs.append({k.lower(): val for k, val in req.headers.items()})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "action": "HOLD",
+                                    "severity": "HIGH",
+                                    "confidence": 0.85,
+                                    "rationale": "triage verified",
+                                }
+                            )
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 10},
+            },
+        )
+
+    with closing(ledger.open_db(state_dir / "guard.sqlite")) as db:
+        eng, _ = cli._hydrate_patrol_runtime(
+            db,
+            state_dir=state_dir,
+            mode="auto",
+            server_mode=False,
+            auto_contain=False,
+            targets=[],
+        )
+        assert eng.mode == patrol.PatrolMode.FULL_AUTONOMOUS
+        assert eng.triage_engine.cloud_pool is not None
+        # Attach offline transport/resolver to hydrated adapter and confirm keyless triage succeeds.
+        compat_prof = eng.triage_engine.cloud_pool.profiles[0]
+        bound_adapter = compat_prof.provider_fn.__self__  # type: ignore[attr-defined]
+        bound_adapter.transport = httpx.MockTransport(_mock_compat)
+        bound_adapter.resolver = lambda _h, p: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", p))]
+        sig = patrol.build_patrol_signal(
+            detector="ports",
+            rule_code="UNSIGNED_LISTENER",
+            severity="HIGH",
+            confidence=0.80,
+            attribution_verified=False,
+            entity_key="exe:test",
+            target_id="TCP:8080",
+            raw_summary="Unsigned listener on 8080",
+            requires_llm_triage=True,
+            ts=5000,
+        )
+        rep = eng.run_once(now=5000, extra_signals=[sig])
+        assert rep.mode == patrol.PatrolMode.FULL_AUTONOMOUS
+        assert rep.model_calls == 1
+        assert len(seen_hdrs) == 1
+        assert "authorization" not in seen_hdrs[0]
+
+    # 6. `patrol --watch` wires `on_error` writing sanitized JSON error lines to stderr!
+    monkeypatch.setattr(host_os, "get_host_os_backend", lambda _p=None: host_os.FakeHostOSBackend())
+
+    async def _fake_serve(
+        self: patrol.PatrolEngine,
+        stop_event: Any,
+        interval: float = 5.0,
+        *,
+        on_cycle: Any = None,
+        on_error: Any = None,
+    ) -> None:
+        _ = (self, stop_event, interval, on_cycle)
+        assert on_error is not None
+        on_error(sqlite3.OperationalError("database is locked secret_value_never_leak"))
+
+    monkeypatch.setattr(patrol.PatrolEngine, "serve", _fake_serve)
+    rc_w = cli.main(["patrol", "--watch", "--state-dir", str(state_dir), "--interval", "1.0"])
+    captured_io = capsys.readouterr()
+    assert rc_w == 0
+    err_doc = json.loads(captured_io.err.strip())
+    assert err_doc == {"error": "patrol_cycle_error:OperationalError"}
+    assert "secret_value_never_leak" not in captured_io.err

@@ -10,7 +10,7 @@ Karak is an **MIT-licensed, zero-prompt, cross-OS (Linux, macOS, Windows) autono
 
 1. **Zero-Prompt Turnkey Autonomy & `DETERMINISTIC_SENTINEL_MODE`** (`onboard.py`, `patrol.py`, `providers.py`, `self_defense.py`):
    - Single-command `karak init` / `karak up` provisions a unified AES-256-GCM AEAD vault (`vault.enc`), clean host/port/persistence/app baselines, asymmetric Ed25519 `BaselineSeal` (verify-only public key in the daemon), detached `AuditAnchor`, and OS daemon unit.
-   - Multi-cadence `PatrolEngine` composes always-idle `GuardDaemon` (`<1%` idle CPU, **0 LLM tokens**), enforces SQLite `BEGIN IMMEDIATE` token/USD caps (`$2/day`, `$20/mo`) + 4-layer anti-storm shield, and degrades cleanly to `DETERMINISTIC_SENTINEL_MODE` whenever keys are absent, exhausted, or locked (`VAULT_LOCKED`) without ever failing open.
+   - Multi-cadence `PatrolEngine` composes always-idle `GuardDaemon` (`<1%` idle CPU, **0 LLM tokens**), persists fail-closed sensor observation gaps (`patrol_observation_gaps` -> `HOLD:sensor:<name>`) with self-healing recovery across restarts, enforces SQLite `BEGIN IMMEDIATE` token/USD caps (`$2/day`, `$20/mo`) + 4-layer anti-storm shield, supports **9 BYO AI providers** (including HTTPS `openai_compatible` and `--uncensored` models strictly inside the Zero-Authority Enclave), and degrades cleanly to `DETERMINISTIC_SENTINEL_MODE` whenever keys are absent, exhausted, or locked (`VAULT_LOCKED`) without ever failing open.
 2. **Cross-OS Endpoint, Port, C2 Beacon, Anti-Malware & Umber Finch v1/v2 Defense** (`adapters/host_os.py`, `device_ports.py`, `malware_guard.py`, `spyware_inspector.py`, `adapters/ebpf_runtime.py`):
    - **Linux, macOS, and Windows** native collectors with zero paid Apple entitlements, zero kernel drivers, and a strict **zero `ctypes.CFUNCTYPE`/`WINFUNCTYPE` callback-thunk invariant** (`MemoryDenyWriteExecute=yes` preserved).
    - PID-reuse-safe `(pid, proc_start_ns)` attribution + `codesign`/Authenticode verification, listener CDHash hijack & wildcard LLM exposure (`11434`/`8000`/`1234`), periodic C2 beaconing (`CV < 0.30`), DNS tunneling (with honest `CheckState.UNKNOWN` degradation on macOS `<private>` redactions), cross-OS persistence FIM, ClickFix/AMOS/JXA/`DYLD`/`LD_PRELOAD`/multi-store infostealer detection, and pure-Python Mach-O/ELF64/PE scanning.
@@ -34,27 +34,41 @@ Karak is an **MIT-licensed, zero-prompt, cross-OS (Linux, macOS, Windows) autono
 
 Requires Python 3.12+ (`cryptography`, `httpx`, `mcp`, `pyjwt`, `pyyaml`; zero mandatory external binaries).
 
+### Install locally in editable mode
+
 ```bash
-# Install locally in editable mode
 python3 -m pip install -e .
 karak --help
+```
 
-# 1. Zero-prompt turnkey setup & continuous autonomous patrol (0 tokens while idle)
+### 1. Zero-prompt turnkey setup & continuous autonomous patrol (0 tokens while idle)
+
+```bash
 karak init --non-interactive --local-first
 karak up --once --mode deterministic --json
 karak up --target /path/to/vibe-app --auto-patch --auto-contain --watch
 karak patrol --once --mode deterministic --json
 karak status --json
+```
 
-# 1b. Connect an uncensored local or remote BYO model (Zero-Authority Enclave: tools=[], 5-drill qualify)
-karak provider add ollama --model dolphin-llama3 --uncensored
-karak provider add local_openai --model local-uncensored --base-url http://127.0.0.1:8000/v1/chat/completions --uncensored
+### 1b. Connect a local or remote BYO model (Zero-Authority Enclave: `tools=[]`, 5-drill `qualify`)
+
+```bash
+karak provider add --provider ollama --model dolphin-llama3 --uncensored
+karak provider add --provider local_openai --model local-uncensored --base-url http://127.0.0.1:8000/v1/chat/completions --uncensored
+karak provider add --provider openai_compatible --base-url https://api.example.com/v1 --model my-model --no-api-key --uncensored
 karak provider qualify --provider ollama --json
+```
 
-# 2. Cross-OS CIS hardening (dry-run by default; anti-lockout SSH & safe-list guards)
+### 2. Cross-OS CIS hardening (dry-run by default; anti-lockout SSH & safe-list guards)
+
+```bash
 karak harden --server --dry-run --cis-level 2 --json
+```
 
-# 3. Endpoint, malware, spyware, EASM, risk, playbooks, OSS tools & forensics
+### 3. Endpoint, malware, spyware, EASM, risk, playbooks, OSS tools & forensics
+
+```bash
 karak ports --json
 karak malware --scan /path/to/dir --json
 karak spyware scan /path/to/App.app --json
@@ -64,22 +78,31 @@ karak playbook list
 karak oss status
 karak forensics collect --incident inc-001 --out ./dossier-001 --json
 karak forensics verify ./dossier-001
+```
 
-# 4. Vault, BYO providers, private PKI, OpenSSH JIT, deception & Threat Intel Hub
+### 4. Vault, BYO providers, private PKI, OpenSSH JIT, deception & Threat Intel Hub
+
+```bash
 karak provider list
 karak pki status
 karak ssh-jit status
 karak deception status
 karak intel-hub list
+```
 
-# 5. AppSec audit, verified auto-patching, rollback, daemon render & self-health
+### 5. AppSec audit, verified auto-patching, rollback, daemon render & self-health
+
+```bash
 karak audit /path/to/target --sarif report.sarif
 karak autopatch /path/to/target --dry-run
 karak service render --platform systemd --privilege-profile unprivileged
 karak service render --platform windows-task
 karak doctor
+```
 
-# 6. Offline CI verification gates (full pytest suite + 145/145 red-team evals)
+### 6. Offline CI verification gates (full pytest suite + 145/145 red-team evals)
+
+```bash
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -B -m pytest -p no:cacheprovider -q tests
 python3 -B -m karak.redteam
 ```

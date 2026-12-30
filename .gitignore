@@ -9,9 +9,9 @@ build/
 *.db*
 *.pem
 *.key
+*.enc
+*.dpapi
+.vault.locked
 .env*
 private/
 .karak_backups/
-job-search/
-Andile_Mushwana_*.pdf
-Andile_Mushwana_*.docx

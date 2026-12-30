@@ -171,6 +171,24 @@ class CommandConsole:
         presented = headers.get("x-karak-csrf", "").strip()
         return bool(presented) and hmac.compare_digest(presented, self.csrf_token)
 
+    def _collect_active_observation_gaps(self, db: ledger.DB) -> list[dict[str, Any]]:
+        active_obs_gaps: list[dict[str, Any]] = []
+        if self._table_exists(db, "patrol_observation_gaps"):
+            for r in db.execute(
+                "SELECT sensor_name, consecutive_failures, heal_attempts, last_error, next_retry_ts "
+                "FROM patrol_observation_gaps WHERE status='ACTIVE' ORDER BY sensor_name ASC LIMIT 100"
+            ).fetchall():
+                active_obs_gaps.append(
+                    {
+                        "sensor_name": rag_guard.sanitize_for_model_context(str(r[0]))[:64],
+                        "consecutive_failures": int(r[1]),
+                        "heal_attempts": int(r[2]),
+                        "last_error": rag_guard.sanitize_for_model_context(str(r[3]))[:64],
+                        "next_retry_ts": int(r[4]),
+                    }
+                )
+        return active_obs_gaps
+
     def _collect_status(self, db: ledger.DB, now: int) -> dict[str, Any]:
         audit._init_audit_tables(db)
         chain_ok, _chain_cnt, chain_detail = audit.verify_audit_chain(db)
@@ -196,6 +214,8 @@ class CommandConsole:
                 db.execute("SELECT COUNT(*) FROM intel_osint_candidates WHERE status = 'QUARANTINED'").fetchone()[0]
             )
 
+        active_obs_gaps = self._collect_active_observation_gaps(db)
+
         return {
             "service": "karak-command-console",
             "version": "5.0.0",
@@ -204,6 +224,7 @@ class CommandConsole:
             "audit_chain_valid": bool(chain_ok),
             "audit_chain_detail": str(chain_detail),
             "active_holds": holds,
+            "active_observation_gaps": active_obs_gaps,
             "pending_approvals": pending_approvals,
             "quarantined_osint_count": quarantined_osint,
             "idle_model_calls": 0,
@@ -314,21 +335,7 @@ class CommandConsole:
                 if st_key in hub_counts:
                     hub_counts[st_key] = int(r[1])
 
-        active_obs_gaps: list[dict[str, Any]] = []
-        if self._table_exists(db, "patrol_observation_gaps"):
-            for r in db.execute(
-                "SELECT sensor_name, consecutive_failures, heal_attempts, last_error, next_retry_ts "
-                "FROM patrol_observation_gaps WHERE status='ACTIVE' ORDER BY sensor_name ASC LIMIT 100"
-            ).fetchall():
-                active_obs_gaps.append(
-                    {
-                        "sensor_name": rag_guard.sanitize_for_model_context(str(r[0]))[:64],
-                        "consecutive_failures": int(r[1]),
-                        "heal_attempts": int(r[2]),
-                        "last_error": rag_guard.sanitize_for_model_context(str(r[3]))[:64],
-                        "next_retry_ts": int(r[4]),
-                    }
-                )
+        active_obs_gaps = self._collect_active_observation_gaps(db)
 
         return {
             "mode": mode,
@@ -491,10 +498,24 @@ class CommandConsole:
         return {"count": len(dossiers), "dossiers": dossiers}
 
     def _render_dashboard_html(self, status: dict[str, Any]) -> str:
-        holds_html = "".join(
+        obs_gaps = status.get("active_observation_gaps") or []
+        hold_items = [
             f"<li><code>{html.escape(h['tenant'])}:{html.escape(h['subject'])}</code> ({html.escape(h['state'])})</li>"
             for h in status["active_holds"]
-        ) or "<li>None — Guard Standing Watch Clean</li>"
+        ]
+        for g in obs_gaps:
+            hold_items.append(
+                f"<li><code>HOLD:sensor:{html.escape(str(g['sensor_name']))}</code> "
+                f"(OBSERVATION_GAP: {html.escape(str(g['last_error']))}, "
+                f"failures={int(g['consecutive_failures'])}, heals={int(g['heal_attempts'])})</li>"
+            )
+        holds_html = "".join(hold_items) or "<li>None — Guard Standing Watch Clean</li>"
+        gaps_html = "".join(
+            f"<li><code>{html.escape(str(g['sensor_name']))}</code> — "
+            f"{html.escape(str(g['last_error']))} "
+            f"(failures={int(g['consecutive_failures'])}, heals={int(g['heal_attempts'])})</li>"
+            for g in obs_gaps
+        ) or "<li>None — All Sensors Reporting</li>"
         approvals_html = "".join(
             f"<li><code>{html.escape(a['req_id'])}</code> — {html.escape(a['action'])} (by {html.escape(a['requester'])})</li>"
             for a in status["pending_approvals"]
@@ -510,8 +531,10 @@ class CommandConsole:
             f"<div class='card'><strong>Patrol Mode:</strong> {html.escape(str(status.get('patrol_mode', '')))} | "
             f"<strong>Audit Chain:</strong> {html.escape(chain_badge)} | "
             f"<strong>Idle Model Calls:</strong> 0 | "
+            f"<strong>Active Observation Gaps:</strong> {len(obs_gaps)} | "
             f"<strong>Quarantined OSINT:</strong> {int(status['quarantined_osint_count'])}</div>"
             f"<div class='card'><h2>Active Holds</h2><ul>{holds_html}</ul></div>"
+            f"<div class='card'><h2>Active Observation Gaps</h2><ul>{gaps_html}</ul></div>"
             f"<div class='card'><h2>Pending Human Approvals</h2><ul>{approvals_html}</ul></div>"
             "</body></html>"
         )

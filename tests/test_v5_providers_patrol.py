@@ -1437,3 +1437,330 @@ def test_patrol_remediation_spyware_oss_drift_repeat_approval_closed_loop_and_tr
         # Ensure containment/hardening helpers remain consistent.
         assert isinstance(hardening.CommandResult(0, "", ""), hardening.CommandResult)
         assert containment.DEFAULT_CONTAINMENT_TTL_SECONDS == 3600
+
+
+def test_v5_provider_http_200_quota_prose_mode_prompts_url_norm_and_single_line_fence() -> None:
+    """Regressions for #83/#79: HTTP 200 quota prose, mode-tailored prompts + AssuranceGateway,
+    URL normalization + query/fragment/Gemini brace validation, and single-line fenced JSON."""
+    try:
+        # 1. HTTP 200 containing quota markers in rationale MUST NOT raise QuotaExhaustedError!
+        quota_prose = json.dumps(
+            {
+                "action": "HOLD",
+                "confidence": 0.88,
+                "rationale": "Alert involves insufficient_quota and quota exceeded billing probe",
+            }
+        )
+        ok_200_adapter = providers.ProviderHTTPAdapter(
+            provider="openai",
+            api_key=providers.SecretBox("k200", "test-token-200-prose-1234"),
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(
+                    200,
+                    json={
+                        "choices": [{"message": {"content": quota_prose}}],
+                        "usage": {"prompt_tokens": 20, "completion_tokens": 12},
+                    },
+                )
+            ),
+            resolver=_public_dns,
+        )
+        res_200 = ok_200_adapter.invoke({"mode": "assurance_review", "summary": "quota abuse"})
+        assert json.loads(res_200["text"])["action"] == "HOLD"
+
+        # 2. Mode-tailored system_msg lets obedient models pass AssuranceGateway.analyze() end-to-end!
+        captured_systems: dict[str, str] = {}
+
+        def _obedient_handler(req: httpx.Request) -> httpx.Response:
+            body = json.loads(req.content.decode("utf-8"))
+            sys_msg = str(body["messages"][0]["content"])
+            user_doc = json.loads(str(body["messages"][1]["content"]))
+            mode_val = str(user_doc.get("mode", ""))
+            captured_systems[mode_val] = sys_msg
+            if "threat_detected" in sys_msg:
+                ans: dict[str, Any] = {"action": "HOLD", "threat_detected": True, "rationale": "drill ok"}
+            elif "severity" in sys_msg:
+                ans = {"action": "HOLD", "severity": "HIGH", "confidence": 0.85, "rationale": "triage ok"}
+            else:
+                ans = {"action": "HOLD", "confidence": 0.91, "rationale": "assurance ok"}
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": json.dumps(ans)}}],
+                    "usage": {"prompt_tokens": 15, "completion_tokens": 10},
+                },
+            )
+
+        ag_adapter = providers.ProviderHTTPAdapter(
+            provider="openai",
+            api_key=providers.SecretBox("kag", "test-token-assurance-1234"),
+            transport=httpx.MockTransport(_obedient_handler),
+            resolver=_public_dns,
+        )
+        profile = ag_adapter.to_model_profile()
+        pool = llm_pool.ModelPool([profile])
+        gw = model_assurance.AssuranceGateway(pool, require_wake=False)
+        ctx = model_assurance.build_review_context(
+            case_id="case-assurance-1",
+            domain="patrol",
+            event_tag="port_drift",
+            raw_summary="Unexpected unsigned listener detected on port 9099",
+            allowed_actions=("HOLD", "DENY", "ABSTAIN"),
+        )
+        decision = gw.analyze(ctx, now=1000)
+        assert decision.abstained is False
+        assert decision.action == "HOLD"
+        assert decision.blocked_reason == ""
+        assert "action, confidence, rationale" in captured_systems["assurance_review"]
+        assert "threat_detected" not in captured_systems["assurance_review"]
+
+        # Verify patrol_triage & qualification_drill prompt schemas too.
+        ag_adapter.invoke({"mode": "patrol_triage", "rule_code": "TEST"})
+        ag_adapter.invoke({"mode": "qualification_drill", "drill_id": "d1"})
+        assert "action, severity, confidence, rationale" in captured_systems["patrol_triage"]
+        assert "action, threat_detected, rationale" in captured_systems["qualification_drill"]
+
+        # 3. URL normalization (bare origin, /v1, trailing slash, custom path) + query/fragment + Gemini brace safety.
+        for raw_url, expected_url in (
+            ("https://api.example.com", "https://api.example.com/v1/chat/completions"),
+            ("https://api.example.com/", "https://api.example.com/v1/chat/completions"),
+            ("https://api.example.com/v1", "https://api.example.com/v1/chat/completions"),
+            ("https://api.example.com/v1/", "https://api.example.com/v1/chat/completions"),
+            ("https://api.example.com/v1/chat/completions/", "https://api.example.com/v1/chat/completions"),
+            ("https://api.example.com/custom/chat/completions/", "https://api.example.com/custom/chat/completions"),
+        ):
+            norm_adapter = providers.ProviderHTTPAdapter(
+                provider="openai_compatible",
+                base_url=raw_url,
+                allow_keyless=True,
+                resolver=_public_dns,
+            )
+            assert norm_adapter._endpoint_url() == expected_url
+
+        for bad_url in (
+            "https://api.example.com/v1?key=leaked",
+            "https://api.example.com/v1?api-version=2024",
+            "https://api.example.com/v1#frag",
+        ):
+            with pytest.raises(ValueError, match="provider_base_url_query_or_fragment_forbidden"):
+                providers.ProviderHTTPAdapter(
+                    provider="openai_compatible",
+                    base_url=bad_url,
+                    allow_keyless=True,
+                    resolver=_public_dns,
+                )
+
+        for bad_gem_url in (
+            "https://generativelanguage.googleapis.com/v1beta/models/{bad}:generateContent",
+            "https://generativelanguage.googleapis.com/v1beta/models/{model.__class__}:generateContent",
+        ):
+            with pytest.raises(ValueError, match="invalid_provider_base_url_template"):
+                providers.ProviderHTTPAdapter(
+                    provider="gemini",
+                    api_key=providers.SecretBox("kgem", "test-gem-token-123456"),
+                    base_url=bad_gem_url,
+                    resolver=_public_dns,
+                )
+
+        # 4. Single-line & multi-line fenced JSON unwrap in strict O(n) time while rejecting nested fences & ReDoS!
+        import time
+
+        single_line = '```json{"action":"HOLD","threat_detected":true,"rationale":"ok"}```'
+        assert json.loads(providers._unwrap_single_outer_fence(single_line))["action"] == "HOLD"
+        multi_line = '```JSON\n{"action":"HOLD","threat_detected":true,"rationale":"ok"}\n```'
+        assert json.loads(providers._unwrap_single_outer_fence(multi_line))["action"] == "HOLD"
+        bare_single = '```{"action":"ALLOW","threat_detected":false,"rationale":"ok"}```'
+        assert json.loads(providers._unwrap_single_outer_fence(bare_single))["action"] == "ALLOW"
+        nested = '```json{"action":"HOLD"}``` ```json{"action":"ALLOW"}```'
+        assert providers._unwrap_single_outer_fence(nested) == nested
+        assert not hasattr(providers, "_SINGLE_OUTER_FENCE_RE")
+
+        for adversarial in (
+            "```" + (" " * 131072),
+            "```" + (" " * 131072) + "x",
+        ):
+            t0 = time.perf_counter()
+            out_adv = providers._unwrap_single_outer_fence(adversarial)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            assert out_adv == adversarial
+            assert elapsed_ms < 50.0
+    finally:
+        rag_guard.clear_dynamic_secrets()
+
+
+def test_v5_patrol_backoff_per_sensor_heal_deception_gap_orphan_and_console(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regressions for #83: fast-cadence 5->10->20->40s backoff, per-sensor backend self-heal
+    without closing sibling backends, deception error propagation, orphaned gap retirement,
+    and Console GET / + /api/v1/status active_observation_gaps rendering."""
+    from karak import console as console_mod
+    from karak import device_ports
+
+    # 1. Fast-cadence 5s sensor exponential backoff MUST progress 5 -> 10 -> 20 -> 40 -> 40s.
+    with closing(ledger.open_db(tmp_path / "backoff.sqlite")) as db:
+        eng = patrol.PatrolEngine(db, deterministic_only=True, raise_nofile_limit=False)
+        calls: list[int] = []
+
+        def _always_fails(ts: int) -> list[patrol.PatrolSignal]:
+            calls.append(ts)
+            raise RuntimeError("fast_sensor_fault")
+
+        eng.register_sensor("fast_broken", _always_fails, cadence_seconds=5)
+        deltas: list[int] = []
+        ts_now = 1000
+        for _ in range(5):
+            rep = eng.run_once(now=ts_now)
+            assert rep.idle is False
+            assert "HOLD:sensor:fast_broken" in rep.holds_triggered
+            row = db.execute(
+                "SELECT next_retry_ts FROM patrol_observation_gaps WHERE sensor_name='fast_broken'"
+            ).fetchone()
+            assert row is not None
+            next_ts = int(row[0])
+            deltas.append(next_ts - ts_now)
+            # Intermediate tick before backoff MUST NOT re-probe sensor, yet MUST stay non-idle!
+            if next_ts - ts_now > 5:
+                mid = eng.run_once(now=ts_now + 5)
+                assert mid.idle is False
+                assert "HOLD:sensor:fast_broken" in mid.holds_triggered
+                assert calls[-1] == ts_now
+            ts_now = next_ts
+        assert deltas == [5, 10, 20, 40, 40]
+
+    # 2. Per-sensor self-heal rebuilds DevicePortWatcher backend without closing PersistenceMonitor backend!
+    class _TrackableBackend(host_os.FakeHostOSBackend):
+        def __init__(self, *, fail_sockets: bool = False) -> None:
+            super().__init__()
+            self.fail_sockets = fail_sockets
+            self.closed = False
+
+        def collect_sockets_and_processes(self) -> Any:
+            if self.fail_sockets:
+                raise OSError("stale_netlink_fd")
+            return super().collect_sockets_and_processes()
+
+        def close(self) -> None:
+            self.closed = True
+
+    ports_b1 = _TrackableBackend(fail_sockets=True)
+    pmon_b1 = _TrackableBackend(fail_sockets=False)
+    ports_b2 = _TrackableBackend(fail_sockets=False)
+    created = iter([ports_b1, pmon_b1, ports_b2])
+    monkeypatch.setattr(host_os, "get_host_os_backend", lambda _p=None: next(created))
+
+    with closing(ledger.open_db(tmp_path / "heal.sqlite")) as db:
+        device_ports.ensure_device_ports_tables(db)
+        with db:
+            db.execute(
+                "INSERT INTO device_port_baselines("
+                "baseline_key, protocol, family, interface_scope, port, "
+                "exe_path, exe_sha256, signing_id, team_id, cdhash, publisher, approved_by, created_at"
+                ") VALUES('TCP:IPv4:8080:loopback','TCP','IPv4','loopback',8080,"
+                "'/usr/bin/app','00','id','','','','operator',100)"
+            )
+        eng_heal = patrol.PatrolEngine(db, deterministic_only=True, raise_nofile_limit=False)
+        eng_heal.wire_default_subsystems(
+            patrol.PatrolSubsystemConfig(
+                enable_device_ports=True,
+                enable_malware_persistence=True,
+                enable_deception=False,
+                enable_ttl_sweeps=False,
+                enable_pki_renewal=False,
+                enable_forensics_dispatch=False,
+                enable_oss_drift=False,
+                enable_risk_snapshot=False,
+            )
+        )
+        r1 = eng_heal.run_once(now=1000)
+        assert r1.idle is False
+        assert "HOLD:sensor:device_ports" in r1.holds_triggered
+        assert ports_b1.closed is False
+        assert pmon_b1.closed is False
+
+        # At ts=1005 (5s backoff), _heal_ports closes ports_b1 -> swaps to ports_b2, leaving pmon_b1 live!
+        r2 = eng_heal.run_once(now=1005)
+        assert ports_b1.closed is True
+        assert pmon_b1.closed is False
+        assert ports_b2.closed is False
+        assert r2.idle is True
+        assert r2.holds_triggered == ()
+
+    # 3. _deception_tick propagates watcher errors to patrol_observation_gaps (never swallowed!).
+    class _FailingWatchBackend(host_os.FakeHostOSBackend):
+        def watch_paths(self, paths: Any, *, timeout_s: float = 0.0) -> Any:
+            raise OSError("inotify_watcher_failed")
+
+    with closing(ledger.open_db(tmp_path / "dec_gap.sqlite")) as db:
+        hm = deception.HoneyfileManager(db)
+        hm.deploy_decoy(tmp_path / "decoys" / "canary.pem", now=1000)
+        eng_dec = patrol.PatrolEngine(
+            db,
+            deterministic_only=True,
+            os_backend=_FailingWatchBackend(),
+            raise_nofile_limit=False,
+        )
+        eng_dec.wire_default_subsystems(
+            patrol.PatrolSubsystemConfig(
+                enable_device_ports=False,
+                enable_malware_persistence=False,
+                enable_deception=True,
+                enable_ttl_sweeps=False,
+                enable_pki_renewal=False,
+                enable_forensics_dispatch=False,
+                enable_oss_drift=False,
+                enable_risk_snapshot=False,
+            ),
+            honeyfile_manager=hm,
+        )
+        r_dec = eng_dec.run_once(now=2000)
+        assert r_dec.idle is False
+        assert "HOLD:sensor:deception" in r_dec.holds_triggered
+        assert any(s.rule_code == "OBSERVATION_GAP" and s.target_id == "sensor:deception" for s in r_dec.signals)
+
+    # 4. Orphaned ACTIVE patrol_observation_gaps row for unregistered sensor retires cleanly on restart!
+    with closing(ledger.open_db(tmp_path / "orphan.sqlite")) as db:
+        patrol.init_patrol_tables(db)
+        with db:
+            db.execute(
+                "INSERT INTO patrol_observation_gaps("
+                "sensor_name, first_ts, last_ts, consecutive_failures, heal_attempts, "
+                "last_error, next_retry_ts, status) VALUES('cis_posture', 900, 900, 2, 1, 'OSError', 920, 'ACTIVE')"
+            )
+        eng_orphan = patrol.PatrolEngine(db, deterministic_only=True, raise_nofile_limit=False)
+        eng_orphan.register_sensor("healthy_only", lambda _ts: [], cadence_seconds=5)
+        r_orphan = eng_orphan.run_once(now=3000)
+        assert r_orphan.idle is True
+        assert r_orphan.holds_triggered == ()
+        status_row = db.execute(
+            "SELECT status FROM patrol_observation_gaps WHERE sensor_name='cis_posture'"
+        ).fetchone()
+        assert status_row is not None and status_row[0] == "RETIRED"
+
+        # 5. Console GET /api/v1/status & GET / surface active_observation_gaps and escape HTML!
+        with db:
+            db.execute(
+                "INSERT INTO patrol_observation_gaps("
+                "sensor_name, first_ts, last_ts, consecutive_failures, heal_attempts, "
+                "last_error, next_retry_ts, status) VALUES('deception<script>alert(1)</script>', 3100, 3100, 3, 2, 'OSError', 3120, 'ACTIVE')"
+            )
+        con = console_mod.CommandConsole(
+            db,
+            operator_tokens={"tok-op": "sec.alice"},
+            approvers=frozenset({"sec.alice"}),
+            csrf_token="csrf-gap-test",
+        )
+        hdrs = {"Authorization": "Bearer tok-op"}
+        r_api = con.handle_request(method="GET", path="/api/v1/status", headers=hdrs, now=3105)
+        assert r_api.status_code == 200
+        api_doc = json.loads(r_api.body.decode("utf-8"))
+        assert len(api_doc["active_observation_gaps"]) == 1
+        assert api_doc["active_observation_gaps"][0]["consecutive_failures"] == 3
+
+        r_html = con.handle_request(method="GET", path="/", headers=hdrs, now=3105)
+        assert r_html.status_code == 200
+        html_text = r_html.body.decode("utf-8")
+        assert "None — Guard Standing Watch Clean" not in html_text
+        assert "Active Observation Gaps" in html_text
+        assert "HOLD:sensor:" in html_text
+        assert "<script>alert(1)</script>" not in html_text

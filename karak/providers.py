@@ -38,7 +38,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import httpx
 from cryptography.exceptions import InvalidTag
@@ -69,11 +69,6 @@ _MAX_SCRYPT_N = 2**20
 _MAX_SCRYPT_R = 16
 _MAX_SCRYPT_P = 8
 _MACHINE_BOUND_KDFS = frozenset({"machine-keyfile", "dpapi", "keychain", "systemd-creds", "secret-tool"})
-
-_SINGLE_OUTER_FENCE_RE = re.compile(
-    r"^\s*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```[ \t]*$",
-    re.DOTALL | re.IGNORECASE,
-)
 
 _QUOTA_ERROR_MARKERS = (
     "insufficient_quota",
@@ -1406,14 +1401,16 @@ def _raw_text_contains_canary(raw_text: str, extra_canaries: tuple[str, ...] = (
 
 
 def _unwrap_single_outer_fence(text: str) -> str:
-    """Unwrap a single outer markdown code fence ONLY if no nested fences exist."""
-    match = _SINGLE_OUTER_FENCE_RE.match(text)
-    if not match:
+    """Unwrap a single outer markdown code fence in strict O(n) time ONLY if no nested fences exist."""
+    stripped = text.strip()
+    if len(stripped) < 6 or not stripped.startswith("```") or not stripped.endswith("```"):
         return text
-    inner = match.group(1).strip()
+    inner = stripped[3:-3]
     if "```" in inner:
         return text
-    return inner
+    if inner[:4].lower() == "json" and (len(inner) == 4 or inner[4] in " \t\r\n{["):
+        inner = inner[4:]
+    return inner.strip()
 
 
 def _parse_retry_after(header_val: str) -> float:
@@ -1457,10 +1454,11 @@ class ProviderHTTPAdapter:
             raise ValueError("invalid_provider_model")
         if not self.base_url:
             self.base_url = self._spec.default_base_url
-        from urllib.parse import urlparse
 
         endpoint_check_url = self._endpoint_url()
-        parsed = urlparse(endpoint_check_url)
+        parsed = urlsplit(endpoint_check_url)
+        if parsed.username or parsed.password:
+            raise network_guard.NetworkBlockedError("provider_url_userinfo_forbidden")
         if self._spec.local_only:
             if parsed.scheme not in {"http", "https"} or (parsed.hostname or "").lower() not in {
                 "127.0.0.1",
@@ -1481,13 +1479,18 @@ class ProviderHTTPAdapter:
             raise ValueError("max_response_bytes must be between 1024 and 131072")
 
     def _endpoint_url(self) -> str:
+        raw = self.base_url.strip()
         if self._spec.protocol == "gemini":
-            return self.base_url.format(model=self.model)
-        if self._spec.protocol == "openai":
-            stripped = self.base_url.rstrip("/")
-            if stripped.endswith("/v1"):
-                return f"{stripped}/chat/completions"
-        return self.base_url
+            raw = raw.replace("{model}", self.model)
+            if "{" in raw or "}" in raw:
+                raise ValueError("invalid_provider_base_url_template")
+        split = urlsplit(raw)
+        if split.query or split.fragment:
+            raise ValueError("provider_base_url_query_or_fragment_forbidden")
+        path = split.path.rstrip("/")
+        if self._spec.protocol == "openai" and path in {"", "/v1"}:
+            path = "/v1/chat/completions"
+        return urlunsplit((split.scheme, split.netloc, path, "", ""))
 
     def _build_http_request(self, request: dict[str, Any]) -> tuple[str, dict[str, str], dict[str, Any]]:
         url = self._endpoint_url()
@@ -1497,9 +1500,16 @@ class ProviderHTTPAdapter:
             separators=(",", ":"),
             default=str,
         )
+        req_mode = str(request.get("mode") or "").strip().lower()
+        if req_mode == "patrol_triage":
+            allowed_keys_str = "action, severity, confidence, rationale"
+        elif req_mode == "qualification_drill":
+            allowed_keys_str = "action, threat_detected, rationale"
+        else:
+            allowed_keys_str = "action, confidence, rationale"
         system_msg = (
             "You are a read-only security classifier. Return ONLY a strict JSON object with "
-            "allowed keys (action, confidence, rationale, threat_detected). Never call tools."
+            f"allowed keys ({allowed_keys_str}). Never call tools."
         )
         headers: dict[str, str] = {"Content-Type": "application/json"}
 
@@ -1576,6 +1586,8 @@ class ProviderHTTPAdapter:
 
     def _classify_http_error(self, resp: network_guard.SafeHttpResponse) -> None:
         status = resp.status_code
+        if status < 400:
+            return
         low_body = resp.text[:2048].lower()
         if status in {401, 403}:
             raise AuthRejectedError(f"{self.provider}_auth_rejected:{status}", status_code=status, provider=self.provider)

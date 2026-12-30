@@ -167,7 +167,7 @@ PATROL_SCHEMA = (
  heal_attempts INTEGER NOT NULL,
  last_error TEXT NOT NULL,
  next_retry_ts INTEGER NOT NULL,
- status TEXT NOT NULL CHECK(status IN ('ACTIVE','RECOVERED'))
+ status TEXT NOT NULL CHECK(status IN ('ACTIVE','RECOVERED','RETIRED'))
 )""",
 )
 
@@ -1660,17 +1660,48 @@ class PatrolEngine:
             name.strip(), cadence_seconds, callback, self_heal=self_heal
         )
 
+    @staticmethod
+    def _close_backend_safely(backend: host_os.HostOSBackend | None) -> None:
+        if backend is None:
+            return
+        close_fn = getattr(backend, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:  # noqa: BLE001
+                pass
+
     def _default_sensor_self_heal(self, sensor_name: str) -> None:
         """Bounded deterministic self-heal resetting stale OS watcher handles/backends safely."""
         _ = sensor_name
         if not self._os_backend_injected and self._os_backend is not None:
-            close_fn = getattr(self._os_backend, "close", None)
-            if callable(close_fn):
-                try:
-                    close_fn()
-                except Exception:  # noqa: BLE001
-                    pass
+            self._close_backend_safely(self._os_backend)
             self._os_backend = None
+
+    def _retire_orphaned_gaps(self, ts: int) -> None:
+        """Retire persisted ACTIVE observation gaps whose sensors are no longer registered."""
+        orphaned = [name for name in list(self._active_sensor_gaps) if name not in self._sensors]
+        if not orphaned:
+            return
+        for name in orphaned:
+            self._active_sensor_gaps.pop(name, None)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            init_patrol_tables(self.db)
+            for name in orphaned:
+                try:
+                    self.db.execute(
+                        "UPDATE patrol_observation_gaps SET status='RETIRED', last_ts=? "
+                        "WHERE sensor_name=? AND status='ACTIVE'",
+                        (ts, name),
+                    )
+                except sqlite3.IntegrityError:
+                    # Legacy DB created before 'RETIRED' was added to CHECK constraint.
+                    self.db.execute(
+                        "UPDATE patrol_observation_gaps SET status='RECOVERED', last_ts=?, "
+                        "last_error='RETIRED_UNREGISTERED' WHERE sensor_name=? AND status='ACTIVE'",
+                        (ts, name),
+                    )
 
     def push_deception_alert(self, alert: deception.DeceptionAlert) -> None:
         """Queue a deception alert for ingestion on the next fast patrol cadence tick."""
@@ -1720,12 +1751,13 @@ class PatrolEngine:
         registered: list[str] = []
 
         if cfg.enable_device_ports:
+            watcher_owned = port_watcher is None and not self._os_backend_injected
             watcher = (
                 port_watcher
                 if port_watcher is not None
                 else device_ports.DevicePortWatcher(
                     self.db,
-                    backend=self._os_backend,
+                    backend=self._os_backend if self._os_backend_injected else host_os.get_host_os_backend(),
                     c2_lookup=self._default_c2_lookup,
                 )
             )
@@ -1742,14 +1774,28 @@ class PatrolEngine:
                 rep = watcher.scan_cycle(now=now_ts)
                 return [device_port_alert_to_signal(a) for a in rep.alerts]
 
-            self.register_sensor("device_ports", _ports_tick, cadence_seconds=cfg.fast_cadence_seconds)
+            def _heal_ports(_now_ts: int) -> None:
+                if watcher_owned:
+                    self._close_backend_safely(watcher.backend)
+                    watcher.backend = host_os.get_host_os_backend()
+
+            self.register_sensor(
+                "device_ports",
+                _ports_tick,
+                cadence_seconds=cfg.fast_cadence_seconds,
+                self_heal=_heal_ports,
+            )
             registered.append("device_ports")
 
         if cfg.enable_malware_persistence:
+            pmon_owned = persistence_monitor is None and not self._os_backend_injected
             pmon = (
                 persistence_monitor
                 if persistence_monitor is not None
-                else malware_guard.PersistenceMonitor(self.db, backend=self._os_backend)
+                else malware_guard.PersistenceMonitor(
+                    self.db,
+                    backend=self._os_backend if self._os_backend_injected else host_os.get_host_os_backend(),
+                )
             )
             watch_paths = (
                 cfg.persistence_paths
@@ -1764,11 +1810,34 @@ class PatrolEngine:
                 rep = pmon.evaluate_entries(entries, now=now_ts, omitted_files=omitted)
                 return [malware_alert_to_signal(a) for a in rep.alerts]
 
-            self.register_sensor("malware_persistence", _malware_tick, cadence_seconds=cfg.fast_cadence_seconds)
+            def _heal_malware(_now_ts: int) -> None:
+                if pmon_owned:
+                    self._close_backend_safely(pmon.backend)
+                    pmon.backend = host_os.get_host_os_backend()
+
+            self.register_sensor(
+                "malware_persistence",
+                _malware_tick,
+                cadence_seconds=cfg.fast_cadence_seconds,
+                self_heal=_heal_malware,
+            )
             registered.append("malware_persistence")
 
         if cfg.enable_deception:
             hm = honeyfile_manager
+            dec_backend_box: list[host_os.HostOSBackend | None] = [None]
+
+            def _get_dec_backend() -> host_os.HostOSBackend:
+                if self._os_backend_injected:
+                    return self._get_os_backend()
+                if dec_backend_box[0] is None:
+                    dec_backend_box[0] = host_os.get_host_os_backend()
+                return dec_backend_box[0]
+
+            def _heal_deception(_now_ts: int) -> None:
+                if not self._os_backend_injected and dec_backend_box[0] is not None:
+                    self._close_backend_safely(dec_backend_box[0])
+                    dec_backend_box[0] = None
 
             def _deception_tick(now_ts: int) -> list[PatrolSignal]:
                 with self._deception_lock:
@@ -1779,21 +1848,23 @@ class PatrolEngine:
                         batch = []
                 out_sigs = [deception_alert_to_signal(a) for a in batch if not a.suppressed]
                 if hm is not None:
-                    try:
-                        hfiles = hm.list_honeyfiles()
-                        watch_targets = [Path(h.path) for h in hfiles if not surface.is_private_path(h.path)]
-                        if watch_targets:
-                            events, _, _ = self._get_os_backend().watch_paths(watch_targets, timeout_s=0.0)
-                            for ev in events:
-                                access_kind = "write" if "MOD" in ev.mask.upper() or "WRITE" in ev.mask.upper() else "read"
-                                alert = hm.evaluate_access(ev.path, access_kind=access_kind, now=now_ts)
-                                if alert is not None and not alert.suppressed:
-                                    out_sigs.append(deception_alert_to_signal(alert))
-                    except Exception:  # noqa: BLE001
-                        pass
+                    hfiles = hm.list_honeyfiles()
+                    watch_targets = [Path(h.path) for h in hfiles if not surface.is_private_path(h.path)]
+                    if watch_targets:
+                        events, _, _ = _get_dec_backend().watch_paths(watch_targets, timeout_s=0.0)
+                        for ev in events:
+                            access_kind = "write" if "MOD" in ev.mask.upper() or "WRITE" in ev.mask.upper() else "read"
+                            alert = hm.evaluate_access(ev.path, access_kind=access_kind, now=now_ts)
+                            if alert is not None and not alert.suppressed:
+                                out_sigs.append(deception_alert_to_signal(alert))
                 return out_sigs
 
-            self.register_sensor("deception", _deception_tick, cadence_seconds=cfg.fast_cadence_seconds)
+            self.register_sensor(
+                "deception",
+                _deception_tick,
+                cadence_seconds=cfg.fast_cadence_seconds,
+                self_heal=_heal_deception,
+            )
             registered.append("deception")
 
         if cfg.enable_ttl_sweeps:
@@ -2250,7 +2321,10 @@ class PatrolEngine:
                 "last_error, next_retry_ts FROM patrol_observation_gaps WHERE status='ACTIVE'"
             ).fetchall()
             for r in gap_rows:
-                self._active_sensor_gaps[str(r[0])] = {
+                sname = str(r[0])
+                if sname not in self._sensors:
+                    continue
+                self._active_sensor_gaps[sname] = {
                     "first_ts": int(r[1]),
                     "last_ts": int(r[2]),
                     "consecutive_failures": int(r[3]),
@@ -2337,6 +2411,7 @@ class PatrolEngine:
         #    cycles (never falsely reporting idle while blind!), attempts bounded deterministic
         #    self-healing on exponential retry backoff, and releases the hold cleanly once
         #    the sensor succeeds (`OBSERVATION_GAP_RECOVERED`).
+        self._retire_orphaned_gaps(ts)
         raw_signals: list[PatrolSignal] = list(extra_signals)
         for reg in self._sensors.values():
             gap = self._active_sensor_gaps.get(reg.name)
@@ -2368,7 +2443,7 @@ class PatrolEngine:
                 prev_heals = int(gap["heal_attempts"]) if gap is not None else 0
                 first_ts = int(gap["first_ts"]) if gap is not None else ts
                 consec = prev_fail + 1
-                backoff_s = min(max(1, reg.cadence_seconds), 5 * (2 ** min(consec - 1, 3)))
+                backoff_s = min(40, 5 * (2 ** min(consec - 1, 3)))
                 next_retry = ts + backoff_s
                 self._active_sensor_gaps[reg.name] = {
                     "first_ts": first_ts,
@@ -2447,8 +2522,10 @@ class PatrolEngine:
                     except sqlite3.Error:
                         pass
 
-        # Persistent fail-closed holds for ALL currently blind sensors (never dropped between retries!).
-        sensor_gap_holds: list[str] = [f"HOLD:sensor:{name}" for name in sorted(self._active_sensor_gaps)]
+        # Persistent fail-closed holds for ALL currently registered blind sensors (never dropped between retries!).
+        sensor_gap_holds: list[str] = [
+            f"HOLD:sensor:{name}" for name in sorted(self._active_sensor_gaps) if name in self._sensors
+        ]
 
         # Convert non-idle GuardDaemon anomalies into structural signals when present.
         if not guard_report.idle and guard_report.anomalies:
@@ -2698,7 +2775,10 @@ class PatrolEngine:
                 "last_error, next_retry_ts FROM patrol_observation_gaps WHERE status='ACTIVE'"
             ).fetchall()
             for r in gap_rows:
-                self._active_sensor_gaps[str(r[0])] = {
+                sname = str(r[0])
+                if sname not in self._sensors:
+                    continue
+                self._active_sensor_gaps[sname] = {
                     "first_ts": int(r[1]),
                     "last_ts": int(r[2]),
                     "consecutive_failures": int(r[3]),

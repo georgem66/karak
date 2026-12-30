@@ -47,4 +47,4 @@ jobs:
       - name: Run Karak self-health doctor
         run: python3 -B -m karak.cli doctor
       - name: Dogfood Karak 5-pass security audit on Karak itself
-        run: python3 -B -m karak.cli audit .
+        run: python3 -B -m karak.cli audit karak

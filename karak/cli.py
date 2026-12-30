@@ -1008,13 +1008,16 @@ def _hydrate_patrol_runtime(
                 if kbox is None:
                     continue
                 meta = vault_obj.get_secret_metadata(f"provider:{prov_name}") or {}
+                is_keyless = bool(meta.get("allow_keyless", False)) or (
+                    prov_name == "openai_compatible" and kbox.reveal() == "keyless-free-tier"
+                )
                 try:
                     adapter = providers.ProviderHTTPAdapter(
                         provider=prov_name,
                         api_key=kbox,
                         model=str(meta.get("model") or ""),
                         base_url=str(meta.get("base_url") or ""),
-                        allow_keyless=bool(meta.get("allow_keyless", False)),
+                        allow_keyless=is_keyless,
                     )
                     cloud_profiles.append(
                         adapter.to_model_profile(
@@ -1121,6 +1124,7 @@ def _resolve_secret_input(
     env_var: str | None,
     allow_insecure_argv: bool,
     prompt_label: str,
+    allow_stdin: bool = True,
 ) -> tuple[str, str]:
     """Resolve secret from --*-env, piped stdin, or gated --value/--api-key (with warning)."""
     if env_var:
@@ -1135,14 +1139,14 @@ def _resolve_secret_input(
             file=sys.stderr,
         )
         return argv_value, "argv_warning"
-    if not sys.stdin.isatty():
+    if allow_stdin and not sys.stdin.isatty():
         try:
             piped = sys.stdin.read().strip()
             if piped:
                 return piped, ""
         except OSError:
             pass
-    elif prompt_label:
+    elif prompt_label and sys.stdin.isatty():
         try:
             entered = getpass.getpass(f"{prompt_label}: ")
             if entered:
@@ -1300,7 +1304,14 @@ def _cmd_patrol(
                         watch_rc[0] = 1
                         stop_ev.set()
 
-                await engine.serve(stop_ev, interval=float(interval), on_cycle=_on_cycle)
+                def _on_error(exc: Exception) -> None:
+                    print(
+                        json.dumps({"error": f"patrol_cycle_error:{type(exc).__name__}"}, sort_keys=True),
+                        file=sys.stderr,
+                        flush=True,
+                    )
+
+                await engine.serve(stop_ev, interval=float(interval), on_cycle=_on_cycle, on_error=_on_error)
 
             try:
                 asyncio.run(_serve_patrol())
@@ -1536,13 +1547,21 @@ def _cmd_provider(args: argparse.Namespace) -> int:
         if action == "add":
             prov = str(args.provider).strip().lower()
             spec = providers.PROVIDER_SPECS[prov]
-            allow_keyless = bool(getattr(args, "no_api_key", False)) and prov == "openai_compatible"
-            raw_key, _ = _resolve_secret_input(
-                argv_value=args.api_key,
-                env_var=args.api_key_env,
-                allow_insecure_argv=bool(getattr(args, "allow_insecure_argv", False)),
-                prompt_label="" if (spec.local_only or allow_keyless) else f"API key for {prov}",
-            )
+            no_api_key_flag = bool(getattr(args, "no_api_key", False))
+            allow_keyless = no_api_key_flag and prov == "openai_compatible"
+            if no_api_key_flag and not allow_keyless and not spec.local_only:
+                print(json.dumps({"error": "api_key_required"}, sort_keys=True))
+                return 1
+            if allow_keyless or (spec.local_only and args.api_key is None and not args.api_key_env):
+                raw_key = ""
+            else:
+                raw_key, _ = _resolve_secret_input(
+                    argv_value=args.api_key,
+                    env_var=args.api_key_env,
+                    allow_insecure_argv=bool(getattr(args, "allow_insecure_argv", False)),
+                    prompt_label="" if spec.local_only else f"API key for {prov}",
+                    allow_stdin=not spec.local_only,
+                )
             if not spec.local_only and not allow_keyless and not raw_key:
                 print(json.dumps({"error": "api_key_required"}, sort_keys=True))
                 return 1

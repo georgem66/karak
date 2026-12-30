@@ -1,4 +1,4 @@
-# Hardened, non-root Karak Always-Idle Security Guard container
+# Hardened, non-root Karak v5 Autonomous Security Patrol container
 FROM python:3.14-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -21,7 +21,7 @@ RUN python3 -m pip install --no-cache-dir . \
 USER karak:karak
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["python3", "-I", "-B", "-m", "karak.cli", "doctor"]
+    CMD ["python3", "-I", "-B", "-m", "karak.cli", "status", "--state-dir", "/var/lib/karak/state", "--db", "/var/lib/karak/state/guard.sqlite", "--json"]
 
 ENTRYPOINT ["python3", "-I", "-B", "-m", "karak.cli"]
-CMD ["guard", "--watch", "--interval", "5.0", "--db", "/var/lib/karak/state/guard.sqlite", "--target", "/var/lib/karak/workspaces"]
+CMD ["patrol", "--watch", "--interval", "5.0", "--state-dir", "/var/lib/karak/state", "--db", "/var/lib/karak/state/guard.sqlite", "--target", "/var/lib/karak/workspaces"]
