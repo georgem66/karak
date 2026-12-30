@@ -146,6 +146,8 @@ Add `--server` on production hosts. Exhausted budgets or locked vaults shift pat
 
 ## Managing human approvals and the web console
 
+![Observation gap self-healing and trust boundaries](diagrams/karak_trust_boundaries_and_healing.png)
+
 Signals between `0.70` and `0.95` confidence open pending approval requests in SQLite. Only human operators can decide requests. Prefixes such as `agent`, `llm`, `bot`, `model`, `ai` and `system` fail closed across all delimiters.
 
 Resolve pending items from the CLI.
@@ -238,6 +240,6 @@ karak rollback /path/to/backup/manifest.json --json
 | `vault_state: LOCKED` or `DETERMINISTIC_SENTINEL_MODE` | Headless boot had no unlocked OS keyring or passphrase | Export `KARAK_VAULT_PASSPHRASE` or run `karak vault unlock-env` then restart patrol |
 | `patrol_mode: TAMPER_LOCKDOWN` | Code, config or SQLite audit chain drifted from Ed25519 seal | Run `karak baseline verify --json` and `karak verify-audit` before running `karak baseline re-seal` |
 | `HOLD:sensor:<name>` in status output | One L0 sensor raised an exception and entered fail-closed backoff | Inspect OS permissions for that sensor; patrol auto-recovers and logs `OBSERVATION_GAP_RECOVERED` once clear |
-| `missing_token_env` on `karak console` | Environment variable passed to `--token-env` is unset or empty | Export a secret with at least 16 characters into that variable and re-run `karak console` |
+| `console_token_env_not_set` on `karak console` | Environment variable passed to `--token-env` is unset or empty | Export a secret with at least 16 characters into that variable and re-run `karak console` |
 | `CheckState.UNKNOWN` with `NOATIME` or `ATTRIBUTION_DENIED_BY_OS_POLICY` | Mount disables `atime` or OS policy hides privileged process metadata | Normal honest degradation; run `karak service` with `system_enforcer` or Windows Event `4663` SACL if deeper visibility is needed |
 | `fallback_reason: detector_l1_hour_cap` or `rate_limit_60s` | Anti-storm cap protected LLM spend during an alert burst | Deterministic L0 holds stay active; inspect alerts and optionally adjust budget with `karak budget set` |

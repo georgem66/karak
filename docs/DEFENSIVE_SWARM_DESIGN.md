@@ -65,6 +65,8 @@ Two guards block secondary exfiltration paths. `ChannelConfigGuard` masks stored
 
 ## Always-idle patrol loop and 3-verifier auto-patching
 
+![Auto-patcher and containment pipeline](diagrams/karak_autopatch_containment_pipeline.png)
+
 Continuous monitoring cannot burn LLM tokens every 5 seconds on clean hosts. `GuardDaemon` and `PatrolEngine` keep idle spend at zero.
 
 Each cycle verifies self-integrity first across the HMAC audit chain and Ed25519 baseline digests. Clean hosts exit immediately. `guard_anomaly_watermarks` suppresses duplicate model wakes for unchanged anomalies. Sensor exceptions persist fail-closed `OBSERVATION_GAP` holds with exponential retry backoff.

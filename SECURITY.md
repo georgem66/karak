@@ -15,6 +15,8 @@ Maintainers acknowledge private reports within 48 hours. Triage finishes within 
 
 ## Security architecture invariants
 
+![Cryptographic trust boundaries and healing](docs/diagrams/karak_trust_boundaries_and_healing.png)
+
 ### Zero-Authority Enclave for AI models
 
 All 9 BYO model adapters execute inside a Zero-Authority Enclave with `tools: []` hardcoded on every outbound payload. Tool calls fail closed. Any model reply containing tool payloads triggers `HardProfileError` and disqualifies the profile from autonomous triage. Remote `openai_compatible` endpoints enforce HTTPS and DNS-pinned SSRF filtering blocking loopback, private ranges, IMDS, CGNAT, NAT64, 6to4 and Teredo hosts. Five qualification drills verify canary containment before activation. Deterministic Layer 0 holds remain immune to model downgrades.

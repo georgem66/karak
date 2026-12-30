@@ -41,6 +41,8 @@ Live local state status returned `FULL_AUTONOMOUS` mode and `UNLOCKED` vault sta
 
 ## Live L1 to L2 escalation and Zero-Authority Enclave
 
+![Zero-Authority Enclave and escalation ladder](diagrams/karak_escalation_enclave.png)
+
 A simulated `CRITICAL UNSIGNED_LAUNCHAGENT_REVERSE_SHELL` alert triggered real remote inference against `deepseek-v4.1-flash-unlocked-free` over HTTPS (`https://api.bypassed.sh/v1/chat/completions`). Dual-tier latency totaled `16,361.96` ms across 2 calls and `1,675` tokens at `$0.00` USD.
 
 | Tier | Latency (ms) | Input tokens | Output tokens | Returned action | Tool access |

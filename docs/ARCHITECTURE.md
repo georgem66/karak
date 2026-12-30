@@ -10,6 +10,8 @@ Karak ships under the MIT license for Linux, macOS and Windows workstations and 
 
 Six planes divide passive observation from active enforcement. Deterministic sensors run first. Escalation starts only when local rules confirm anomalous state.
 
+![Six-plane module map](diagrams/karak_six_plane_modules.png)
+
 ```mermaid
 flowchart TB
     subgraph PLANE1["Plane 1: Setup, Vault and Self-Defense"]
@@ -56,6 +58,8 @@ flowchart TB
 ## Defensive swarm escalation sequence
 
 Idle cycles run deterministic Python sensors and exit with zero token spend. Suspicious signals trigger a synchronous hold first. Optional model triage runs off the critical enforcement path in two bounded tiers.
+
+![Zero-Authority Enclave and escalation ladder](diagrams/karak_escalation_enclave.png)
 
 ```mermaid
 sequenceDiagram

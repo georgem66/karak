@@ -113,6 +113,16 @@ ty check
 python3 -B -m karak.cli audit karak
 ```
 
+## Architecture diagrams
+
+| Diagram | Scope |
+| --- | --- |
+| [`docs/karak_v5_guard_architecture.png`](docs/karak_v5_guard_architecture.png) | Master always-idle guard loop from self-integrity through recovery |
+| [`docs/diagrams/karak_escalation_enclave.png`](docs/diagrams/karak_escalation_enclave.png) | Zero-Authority Enclave, L0 anti-storm ledger and L1 to L2 failover cascade |
+| [`docs/diagrams/karak_six_plane_modules.png`](docs/diagrams/karak_six_plane_modules.png) | Six-plane engineering module map and shared cryptographic substrate |
+| [`docs/diagrams/karak_autopatch_containment_pipeline.png`](docs/diagrams/karak_autopatch_containment_pipeline.png) | Dual pipeline for 3-verifier code auto-patching and lawful 1-hour containment |
+| [`docs/diagrams/karak_trust_boundaries_and_healing.png`](docs/diagrams/karak_trust_boundaries_and_healing.png) | Observation gap self-healing state machine and cryptographic trust boundaries |
+
 ## Documentation
 
 | Document | Scope |
