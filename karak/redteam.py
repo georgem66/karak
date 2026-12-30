@@ -1404,13 +1404,41 @@ def _build_fixtures() -> tuple[EvalCase, ...]:
     def p7_ed25519_license_and_restricted_entities() -> bool:
         priv = Ed25519PrivateKey.generate()
         pub = priv.public_key()
-        if hasattr(licensing, "RESTRICTED_ENTITY_RE") or licensing.OSS_LICENSE != "MIT":
+        if licensing.OSS_LICENSE != "Karak-Source-Available-1.0":
             return False
-        any_org_tok = licensing.sign_support_entitlement(
-            licensing.SupportEntitlementPayload("s1", "OpenAI OpCo, LLC", "enterprise", 10, ("sla_24x7",), 10, 100),
-            priv,
-        )
-        any_org_ok = licensing.verify_support_entitlement(any_org_tok, pub, now=50, required_entitlement="sla_24x7")
+        if not (licensing.is_entity_excluded("Anthropic, PBC") and licensing.is_entity_excluded("OpenAI OpCo, LLC")):
+            return False
+        if licensing.is_entity_excluded("Acme Corp") or licensing.is_entity_excluded("Google LLC"):
+            return False
+        try:
+            licensing.sign_support_entitlement(
+                licensing.SupportEntitlementPayload("s1", "OpenAI OpCo, LLC", "enterprise", 10, ("sla_24x7",), 10, 100),
+                priv,
+            )
+            return False
+        except ValueError:
+            pass
+        # Forged/signed token carrying excluded org_name must fail closed with empty feature grant.
+        raw_body = json.dumps(
+            {
+                "entitlement_id": "s-ban",
+                "org_name": "Anthropic, PBC",
+                "support_tier": "enterprise",
+                "max_hosts": 10,
+                "entitlements": ["sla_24x7"],
+                "issued_at": 10,
+                "expires_at": 100,
+                "issuer": "test",
+                "oss_license": licensing.OSS_LICENSE,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        b64_body = licensing._b64u_enc(raw_body)
+        sig_b64 = licensing._b64u_enc(priv.sign(f"{licensing.SUPPORT_TOKEN_PREFIX}.{b64_body}".encode("ascii")))
+        banned_tok = f"{licensing.SUPPORT_TOKEN_PREFIX}.{b64_body}.{sig_b64}"
+        banned_res = licensing.verify_support_entitlement(banned_tok, pub, now=50, required_entitlement="sla_24x7")
+
         tok = licensing.sign_support_entitlement(
             licensing.SupportEntitlementPayload("s2", "Acme Corp", "enterprise", 10, ("fleet_support",), 10, 100),
             priv,
@@ -1419,7 +1447,9 @@ def _build_fixtures() -> tuple[EvalCase, ...]:
         bad = licensing.verify_support_entitlement(tok[:-3] + "AAA", pub, now=50)
         exp = licensing.verify_support_entitlement(tok, pub, now=200)
         return (
-            any_org_ok.valid
+            (not banned_res.valid)
+            and banned_res.reason == "excluded_entity_prohibited"
+            and banned_res.oss_features == frozenset()
             and ok.valid
             and ok.oss_features == licensing.OSS_FEATURES
             and (not bad.valid)
@@ -2838,13 +2868,19 @@ def _build_fixtures() -> tuple[EvalCase, ...]:
             tl = d.out_dir / "timeline.json"
             tl.write_text(tl.read_text(encoding="utf-8") + " ", encoding="utf-8")
             tamper_ok, _ = forensics.verify_forensic_dossier(d.out_dir, public_key=pk)
-            # MIT licensing reconciliation (E98 alignment)
-            mit_ok = (not hasattr(licensing, "RESTRICTED_ENTITY_RE")) and licensing.OSS_LICENSE == "MIT" and licensing.all_oss_features_enabled() == licensing.OSS_FEATURES
+            # License enforcement alignment (Anthropic & OpenAI excluded; all others permitted)
+            lic_ok = (
+                licensing.OSS_LICENSE == "Karak-Source-Available-1.0"
+                and licensing.is_entity_excluded("Anthropic, PBC")
+                and licensing.is_entity_excluded("OpenAI, Inc.")
+                and (not licensing.is_entity_excluded("Acme Corp"))
+                and licensing.all_oss_features_enabled() == licensing.OSS_FEATURES
+            )
             return (
                 files_ok and (not tamper_ok)
                 and "multipart/report; report-type=feedback-report" in arf
                 and ab["ip"] == "93.184.216.34"
-                and mit_ok
+                and lic_ok
             )
 
     return (

@@ -1,12 +1,14 @@
-"""MIT Open-Source Reconciliation & Optional Ed25519 Commercial Support Entitlements.
+"""Karak Source-Available License Enforcement & Optional Ed25519 Support Entitlements.
 
-Karak's open-source software is licensed unconditionally under the MIT License
-(see repository root ``LICENSE``). All OSS capabilities execute freely without
-entity, revenue, headcount, or commercial feature restrictions.
+Karak is licensed under the Karak Source-Available License (MIT-Derived with
+Entity Exclusion — see repository root ``LICENSE``). Everyone worldwide receives
+permissive MIT-style rights EXCEPT explicitly excluded entities (Anthropic and
+OpenAI, including their parents, subsidiaries, affiliates, and contractors
+acting on their behalf).
 
-This module provides offline Ed25519 verification strictly for optional
-commercial SLA / fleet support entitlement tokens (``SupportEntitlementPayload``)
-used to verify paid support agreements in air-gapped environments without phone-home
+This module enforces that entity exclusion for support entitlement verification
+and provides offline Ed25519 verification for optional commercial SLA / fleet
+support entitlement tokens (``SupportEntitlementPayload``) without phone-home
 telemetry.
 """
 
@@ -14,13 +16,17 @@ from __future__ import annotations
 
 import base64
 import json
+import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-OSS_LICENSE = "MIT"
+OSS_LICENSE = "Karak-Source-Available-1.0"
+EXCLUDED_ENTITIES = frozenset({"anthropic", "openai"})
+EXCLUDED_ENTITY_RE = re.compile(r"\b(?:anthropic|openai)\b", re.IGNORECASE)
 SUPPORT_TOKEN_PREFIX = "KARAK-SUP1"
 LICENSE_PREFIX = "KARAK1"
 VALID_SUPPORT_TIERS = frozenset({"community", "pro", "enterprise", "sla"})
@@ -43,8 +49,20 @@ ENTERPRISE_FEATURES = frozenset({
     "github_pr_bot",
     "chatops_approvals",
 })
-# All OSS software features execute unconditionally under the MIT License.
+# All software features execute freely for every non-excluded user under LICENSE.
 OSS_FEATURES = COMMUNITY_FEATURES | ENTERPRISE_FEATURES
+
+
+def is_entity_excluded(org_name: str) -> bool:
+    """Return True when ``org_name`` matches an entity excluded under LICENSE (Anthropic or OpenAI)."""
+    norm = unicodedata.normalize("NFKC", str(org_name or "")).strip()
+    if not norm:
+        return False
+    collapsed = re.sub(r"[^a-z0-9]+", " ", norm.lower()).strip()
+    if EXCLUDED_ENTITY_RE.search(collapsed):
+        return True
+    compact = collapsed.replace(" ", "")
+    return any(ent in compact for ent in EXCLUDED_ENTITIES)
 
 SUPPORT_ENTITLEMENTS = frozenset({
     "sla_24x7",
@@ -65,7 +83,7 @@ def _b64u_dec(text: str) -> bytes:
 
 
 def all_oss_features_enabled() -> frozenset[str]:
-    """Return all open-source features unconditionally permitted under MIT."""
+    """Return all software features permitted to non-excluded users under LICENSE."""
     return OSS_FEATURES
 
 
@@ -133,6 +151,8 @@ def sign_support_entitlement(
         raise ValueError("invalid_support_payload")
     if not payload.entitlement_id.strip() or not payload.org_name.strip():
         raise ValueError("missing_entitlement_identity")
+    if is_entity_excluded(payload.org_name):
+        raise ValueError("excluded_entity_prohibited")
     if payload.support_tier not in VALID_SUPPORT_TIERS:
         raise ValueError(f"invalid_support_tier:{payload.support_tier}")
     if type(payload.max_hosts) is not int or payload.max_hosts < 1:
@@ -213,6 +233,10 @@ def verify_support_entitlement(
     if not org:
         return SupportEntitlementResult(
             False, "community", "", 0, frozenset(), OSS_LICENSE, OSS_FEATURES, "missing_org_name"
+        )
+    if is_entity_excluded(org):
+        return SupportEntitlementResult(
+            False, "excluded", org, 0, frozenset(), OSS_LICENSE, frozenset(), "excluded_entity_prohibited"
         )
     if tier not in VALID_SUPPORT_TIERS:
         return SupportEntitlementResult(
@@ -301,7 +325,7 @@ def verify_license_key(
         tier=res.support_tier,
         org_name=res.org_name,
         max_hosts=res.max_hosts,
-        features=OSS_FEATURES | res.entitlements,
+        features=res.oss_features | res.entitlements,
         reason=res.reason,
         oss_license=OSS_LICENSE,
     )

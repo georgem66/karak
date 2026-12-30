@@ -259,8 +259,10 @@ def test_rag_guard_macos_system_paths_sanctuary_and_new_secret_patterns() -> Non
 
 
 def test_licensing_mit_reconciliation_unrestricted_oss_and_support_tokens() -> None:
-    assert not hasattr(licensing, "RESTRICTED_ENTITY_RE")
-    assert licensing.OSS_LICENSE == "MIT"
+    assert licensing.OSS_LICENSE == "Karak-Source-Available-1.0"
+    assert licensing.is_entity_excluded("Anthropic, PBC")
+    assert licensing.is_entity_excluded("OpenAI, Inc.")
+    assert not licensing.is_entity_excluded("DeepMind Research")
     assert licensing.all_oss_features_enabled() == licensing.OSS_FEATURES
 
     priv = Ed25519PrivateKey.generate()
@@ -278,9 +280,9 @@ def test_licensing_mit_reconciliation_unrestricted_oss_and_support_tokens() -> N
         priv,
     )
     ok = licensing.verify_support_entitlement(tok, pub, now=1500, required_entitlement="sla_24x7", requested_hosts=50)
-    assert ok.valid and ok.oss_license == "MIT" and ok.oss_features == licensing.OSS_FEATURES
+    assert ok.valid and ok.oss_license == licensing.OSS_LICENSE and ok.oss_features == licensing.OSS_FEATURES
     bad = licensing.verify_support_entitlement("KARAK-SUP1.invalid.sig", pub, now=1500)
-    assert not bad.valid and bad.oss_license == "MIT" and bad.oss_features == licensing.OSS_FEATURES
+    assert not bad.valid and bad.oss_license == licensing.OSS_LICENSE and bad.oss_features == licensing.OSS_FEATURES
 
 
 # ---------------------------------------------------------------------------

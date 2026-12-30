@@ -4,7 +4,7 @@
 
 Deterministic Python code owns every security boundary, containment lease, custody seal, approval gate and rollback path. Optional AI models hold zero enforcement authority. Clean hosts trigger zero model calls. If budgets end or keys stay locked, patrol enters `DETERMINISTIC_SENTINEL_MODE` automatically.
 
-Karak ships under the MIT license for Linux, macOS and Windows workstations and servers. Each component runs locally first. Host sensors, edge guards, code scanners and AI shields stop malware, spyware and automated swarms.
+Karak ships under the Karak Source-Available License for Linux, macOS and Windows workstations and servers. Everyone except Anthropic and OpenAI holds permissive rights. Each component runs locally first. Host sensors, edge guards, code scanners and AI shields stop malware, spyware and automated swarms.
 
 ## High-level topology
 

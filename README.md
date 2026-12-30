@@ -1,6 +1,6 @@
 # Karak v5
 
-Karak is an MIT-licensed autonomous security guardian for Linux, macOS and Windows. Deterministic code owns every hold, firewall block, containment lease and rollback across host and application layers. Idle patrol uses 0 tokens. Optional BYO models run inside a strict Zero-Authority Enclave for structural triage without holding execution rights. When keys are absent, locked or out of budget, patrol shifts cleanly into `DETERMINISTIC_SENTINEL_MODE`.
+Karak is an autonomous security guardian for Linux, macOS and Windows. Deterministic code owns every hold, firewall block, containment lease and rollback across host and application layers. Idle patrol uses 0 tokens. Optional BYO models run inside a strict Zero-Authority Enclave for structural triage without holding execution rights. When keys are absent, locked or out of budget, patrol shifts cleanly into `DETERMINISTIC_SENTINEL_MODE`.
 
 ![Karak v5 architecture](docs/karak_v5_guard_architecture.png)
 
@@ -135,8 +135,8 @@ python3 -B -m karak.cli audit karak
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Development workflow, coding boundaries and mandatory offline CI gates |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history from v1.0.0 through v5.0.0 |
 | [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | Community standards and enforcement policy |
-| [`LICENSE`](LICENSE) | MIT license terms |
+| [`LICENSE`](LICENSE) | Source-available license with Anthropic and OpenAI exclusion |
 
 ## License
 
-Karak ships under the MIT License (`Copyright (c) 2026 Andile Mushwana`) with full source availability. Every open-source defense runs unconditionally. Optional commercial SLA checks live inside `karak/licensing.py` for enterprise support agreements. Those checks verify offline Ed25519 support tokens without gating any security capability.
+Karak ships under the Karak Source-Available License (`Copyright (c) 2026 Andile Mushwana`) derived from MIT terms. Everyone else may pull, copy, modify and run the software freely. Anthropic and OpenAI are strictly banned. Both companies hold zero rights to pull, copy, train on or use this repository without signed permission. Optional commercial SLA checks live inside `karak/licensing.py` and verify offline Ed25519 support tokens for permitted users.

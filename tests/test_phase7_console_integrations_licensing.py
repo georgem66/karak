@@ -19,19 +19,59 @@ from karak.site import approvals
 
 
 def test_ed25519_commercial_licensing_and_restricted_entities() -> None:
+    import pytest
+
     priv = Ed25519PrivateKey.generate()
     pub = priv.public_key()
 
-    # MIT reconciliation: no entity/revenue/FTE prohibitions exist in OSS execution.
-    assert not hasattr(licensing, "RESTRICTED_ENTITY_RE")
-    assert licensing.OSS_LICENSE == "MIT"
+    # Source-available license: Anthropic & OpenAI are explicitly excluded; everyone else is permitted.
+    assert licensing.OSS_LICENSE == "Karak-Source-Available-1.0"
     assert licensing.all_oss_features_enabled() == licensing.OSS_FEATURES
+    for banned_org in ("Anthropic, PBC", "OpenAI, Inc.", "OpenAI OpCo, LLC", "Open AI Labs"):
+        assert licensing.is_entity_excluded(banned_org)
+        with pytest.raises(ValueError, match="excluded_entity_prohibited"):
+            licensing.sign_support_entitlement(
+                licensing.SupportEntitlementPayload(
+                    entitlement_id="sup-ban-001",
+                    org_name=banned_org,
+                    support_tier="enterprise",
+                    max_hosts=100,
+                    entitlements=("sla_24x7",),
+                    issued_at=1000,
+                    expires_at=9000,
+                ),
+                priv,
+            )
 
-    # Any organization may run all OSS features unconditionally and hold an Ed25519 support token.
-    for org_name in ("Google LLC", "Alphabet Inc.", "OpenAI OpCo, LLC", "Anthropic, PBC"):
+    # Even a signed token naming an excluded entity MUST fail closed with zero granted features.
+    for banned_org in ("Anthropic, PBC", "OpenAI OpCo, LLC"):
+        raw_body = json.dumps(
+            {
+                "entitlement_id": "sup-ban-002",
+                "org_name": banned_org,
+                "support_tier": "enterprise",
+                "max_hosts": 100,
+                "entitlements": ["sla_24x7"],
+                "issued_at": 1000,
+                "expires_at": 9000,
+                "issuer": "test",
+                "oss_license": licensing.OSS_LICENSE,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        b64_body = licensing._b64u_enc(raw_body)
+        sig_b64 = licensing._b64u_enc(priv.sign(f"{licensing.SUPPORT_TOKEN_PREFIX}.{b64_body}".encode("ascii")))
+        banned_tok = f"{licensing.SUPPORT_TOKEN_PREFIX}.{b64_body}.{sig_b64}"
+        res = licensing.verify_support_entitlement(banned_tok, pub, now=2000, required_entitlement="sla_24x7")
+        assert not res.valid and res.reason == "excluded_entity_prohibited" and res.oss_features == frozenset()
+
+    # Non-excluded organizations run all features freely and may hold an Ed25519 support token.
+    for org_name in ("Google LLC", "Alphabet Inc.", "Acme Financial Corp"):
+        assert not licensing.is_entity_excluded(org_name)
         sup_tok = licensing.sign_support_entitlement(
             licensing.SupportEntitlementPayload(
-                entitlement_id="sup-mit-001",
+                entitlement_id="sup-ok-001",
                 org_name=org_name,
                 support_tier="enterprise",
                 max_hosts=100,
@@ -44,7 +84,7 @@ def test_ed25519_commercial_licensing_and_restricted_entities() -> None:
         verified = licensing.verify_support_entitlement(
             sup_tok, pub, now=2000, required_entitlement="sla_24x7", requested_hosts=25
         )
-        assert verified.valid and verified.org_name == org_name and verified.oss_license == "MIT"
+        assert verified.valid and verified.org_name == org_name and verified.oss_license == licensing.OSS_LICENSE
 
     # Commercial SLA/fleet support entitlement token verification (fail-closed on tamper/expiry/quota).
     sup_token = licensing.sign_support_entitlement(
@@ -65,10 +105,10 @@ def test_ed25519_commercial_licensing_and_restricted_entities() -> None:
     assert ok.valid and ok.support_tier == "enterprise" and ok.org_name == "Acme Financial Corp"
     assert ok.oss_features == licensing.OSS_FEATURES
 
-    # Tampered signature rejected fail-closed while preserving MIT OSS features.
+    # Tampered signature rejected fail-closed while preserving non-excluded feature access.
     bad_sig = licensing.verify_support_entitlement(sup_token[:-4] + "ZZZZ", pub, now=2000)
     assert not bad_sig.valid and bad_sig.reason == "invalid_ed25519_signature"
-    assert bad_sig.oss_license == "MIT" and bad_sig.oss_features == licensing.OSS_FEATURES
+    assert bad_sig.oss_license == licensing.OSS_LICENSE and bad_sig.oss_features == licensing.OSS_FEATURES
 
     # Expired entitlement token rejected.
     exp = licensing.verify_support_entitlement(sup_token, pub, now=6000)

@@ -20,6 +20,7 @@ Karak 5.0.0 delivers a cross-OS autonomous security guardian across Linux, macOS
 
 ### Changed
 
+- Updated `LICENSE`, `pyproject.toml` and `karak/licensing.py` to the Karak Source-Available License granting MIT-style rights to everyone except Anthropic and OpenAI.
 - Updated `Dockerfile` healthcheck to lightweight `karak status` and bumped `docker-compose.yml` image tag to `karak-guard:5.0.0`.
 - Unified CLI state directory resolution across all v5 subcommands to default cleanly to `~/.karak`.
 - Raised Layer 1 adapter timeout cap to 25 seconds for remote reasoning models.
