@@ -1764,3 +1764,135 @@ def test_v5_patrol_backoff_per_sensor_heal_deception_gap_orphan_and_console(
         assert "Active Observation Gaps" in html_text
         assert "HOLD:sensor:" in html_text
         assert "<script>alert(1)</script>" not in html_text
+
+
+def test_v5_stable_machine_id_host_fingerprint_roaming_and_cross_os(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regressions for #107: hardware/OS machine ID survives Wi-Fi/DHCP hostname roaming
+    while rejecting cross-machine vaults (macOS IOPlatformUUID, Linux machine-id, Win32 MachineGuid)."""
+    import importlib
+    import sys
+
+    providers._read_stable_machine_id.cache_clear()
+    try:
+        # 1. macOS IOPlatformUUID stays invariant across DHCP hostname changes & caches via lru_cache!
+        ioreg_calls: list[list[str]] = []
+        active_uuid = {"val": "11111111-2222-3333-4444-555555555555"}
+        active_host = {"val": "Andiles-MacBook-Air-2.local"}
+
+        def _fake_darwin_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            ioreg_calls.append(list(cmd))
+            if cmd[:2] == ["/usr/sbin/ioreg", "-rd1"]:
+                out = f'  |   "IOPlatformUUID" = "{active_uuid["val"]}"\n'
+                return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="err")
+
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.setattr(subprocess, "run", _fake_darwin_run)
+        monkeypatch.setattr(socket, "gethostname", lambda: active_host["val"])
+
+        fp_home_wifi = providers._compute_host_fingerprint()
+        # Repeated calls hit lru_cache(maxsize=1) without spawning subprocess again.
+        assert providers._compute_host_fingerprint() == fp_home_wifi
+        assert len(ioreg_calls) == 1
+
+        vpath = tmp_path / "roam" / "vault.enc"
+        v1 = providers.KeyVault(vpath, use_os_keyring=False)
+        v1.set_secret("provider:openai_compatible", "keyless-free-tier")
+
+        # Roam to a different Wi-Fi network changing DHCP hostname -> Mac.home.
+        active_host["val"] = "Mac.home"
+        providers._read_stable_machine_id.cache_clear()
+        fp_roamed_wifi = providers._compute_host_fingerprint()
+        assert fp_roamed_wifi == fp_home_wifi
+        v2 = providers.KeyVault(vpath, use_os_keyring=False)
+        got = v2.get_secret("provider:openai_compatible")
+        assert got is not None and got.reveal() == "keyless-free-tier"
+
+        # Different Mac with same DHCP hostname "Mac.home" MUST produce different host_fp & raise!
+        active_uuid["val"] = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+        providers._read_stable_machine_id.cache_clear()
+        fp_other_mac = providers._compute_host_fingerprint()
+        assert fp_other_mac != fp_home_wifi
+        with pytest.raises(providers.VaultTamperedError, match="vault_host_fingerprint_mismatch"):
+            providers.KeyVault(vpath, use_os_keyring=False)
+
+        # macOS fallback chain: ioreg fails -> scutil LocalHostName -> socket.gethostname().
+        def _scutil_only(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if cmd[:2] == ["/usr/sbin/scutil", "--get"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="StableLocalHost\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="ioreg failed")
+
+        assert providers._read_stable_machine_id_uncached(platform_name="darwin", cmd_runner=_scutil_only) == "StableLocalHost"
+
+        def _all_fail(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            raise OSError("missing binary")
+
+        assert providers._read_stable_machine_id_uncached(platform_name="darwin", cmd_runner=_all_fail) == "Mac.home"
+
+        # 2. Linux /etc/machine-id reading (O_NOFOLLOW rejects symlinks, falls back cleanly).
+        mid_file = tmp_path / "machine-id"
+        mid_file.write_text("A1B2C3D4E5F60718293A4B5C6D7E8F90\n", encoding="utf-8")
+        assert (
+            providers._read_stable_machine_id_uncached(
+                platform_name="linux", linux_id_paths=(str(mid_file),)
+            )
+            == "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        )
+        sym_mid = tmp_path / "machine-id-link"
+        sym_mid.symlink_to(mid_file)
+        assert (
+            providers._read_stable_machine_id_uncached(
+                platform_name="linux", linux_id_paths=(str(sym_mid), str(mid_file))
+            )
+            == "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        )
+        assert (
+            providers._read_stable_machine_id_uncached(
+                platform_name="linux", linux_id_paths=(str(tmp_path / "missing-id"),)
+            )
+            == "Mac.home"
+        )
+
+        # 3. Windows MachineGuid lookup & COMPUTERNAME fallback.
+        class _FakeKey:
+            def __enter__(self) -> "_FakeKey":
+                return self
+
+            def __exit__(self, *_a: Any) -> None:
+                return None
+
+        class _FakeWinreg:
+            HKEY_LOCAL_MACHINE = 0x80000002
+
+            @staticmethod
+            def OpenKey(_root: Any, _sub: str) -> _FakeKey:
+                return _FakeKey()
+
+            @staticmethod
+            def QueryValueEx(_key: Any, name: str) -> tuple[str, int]:
+                assert name == "MachineGuid"
+                return ("DEADBEEF-1111-2222-3333-444455556666", 1)
+
+        orig_import = importlib.import_module
+        monkeypatch.setattr(
+            importlib,
+            "import_module",
+            lambda name, *a, **kw: _FakeWinreg if name == "winreg" else orig_import(name, *a, **kw),
+        )
+        assert (
+            providers._read_stable_machine_id_uncached(platform_name="win32")
+            == "deadbeef-1111-2222-3333-444455556666"
+        )
+
+        monkeypatch.setattr(
+            importlib,
+            "import_module",
+            lambda name, *a, **kw: (_ for _ in ()).throw(ImportError("no winreg")) if name == "winreg" else orig_import(name, *a, **kw),
+        )
+        monkeypatch.setenv("COMPUTERNAME", "WIN-CORP-HOST-01")
+        assert providers._read_stable_machine_id_uncached(platform_name="win32") == "WIN-CORP-HOST-01"
+    finally:
+        providers._read_stable_machine_id.cache_clear()
+        rag_guard.clear_dynamic_secrets()

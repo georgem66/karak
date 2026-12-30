@@ -22,8 +22,10 @@ from __future__ import annotations
 import base64
 import ctypes
 import enum
+import functools
 import getpass
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -65,6 +67,9 @@ _ENV_VAULT_KEY = "KARAK_VAULT_KEY"
 _ENV_VAULT_PASSPHRASE = "KARAK_VAULT_PASSPHRASE"
 _VAULT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _PROVIDER_MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
+_IOPLATFORM_UUID_RE = re.compile(r'"IOPlatformUUID"\s*=\s*"([0-9A-Fa-f-]+)"')
+_ASCII_MACHINE_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{4,128}$")
+_LINUX_MACHINE_ID_PATHS = ("/etc/machine-id", "/var/lib/dbus/machine-id")
 _MAX_SCRYPT_N = 2**20
 _MAX_SCRYPT_R = 16
 _MAX_SCRYPT_P = 8
@@ -185,10 +190,111 @@ def _validate_vault_id(vault_id: str) -> str:
     return vault_id
 
 
+def _read_bounded_ascii_id(path: str, *, max_bytes: int = 128) -> str:
+    """Read a bounded regular ASCII machine-id file without following symlinks."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = -1
+    try:
+        fd = os.open(path, flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return ""
+        raw = os.read(fd, max_bytes)
+    except OSError:
+        return ""
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    try:
+        val = raw.decode("ascii").strip()
+    except UnicodeDecodeError:
+        return ""
+    if val and _ASCII_MACHINE_ID_RE.fullmatch(val):
+        return val
+    return ""
+
+
+def _read_stable_machine_id_uncached(
+    *,
+    platform_name: str | None = None,
+    cmd_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    linux_id_paths: tuple[str, ...] = _LINUX_MACHINE_ID_PATHS,
+) -> str:
+    """Resolve a hardware/OS-bound machine ID resilient to DHCP/Wi-Fi hostname changes."""
+    plat = (platform_name or sys.platform).lower()
+    runner = cmd_runner if cmd_runner is not None else subprocess.run
+
+    if plat == "darwin":
+        try:
+            proc = runner(
+                ["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                check=False,
+                shell=False,
+            )
+            if proc.returncode == 0 and isinstance(proc.stdout, str):
+                match = _IOPLATFORM_UUID_RE.search(proc.stdout)
+                if match:
+                    return match.group(1).strip().lower()
+        except (OSError, subprocess.SubprocessError):
+            pass
+        try:
+            proc = runner(
+                ["/usr/sbin/scutil", "--get", "LocalHostName"],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                check=False,
+                shell=False,
+            )
+            if proc.returncode == 0 and isinstance(proc.stdout, str):
+                local_name = proc.stdout.strip()
+                if local_name and _ASCII_MACHINE_ID_RE.fullmatch(local_name):
+                    return local_name
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return socket.gethostname() or "unknown"
+
+    if plat.startswith("linux"):
+        for cand in linux_id_paths:
+            mid = _read_bounded_ascii_id(cand, max_bytes=128)
+            if mid:
+                return mid.lower()
+        return socket.gethostname() or "unknown"
+
+    if plat == "win32":
+        try:
+            winreg_mod = importlib.import_module("winreg")
+            open_key = getattr(winreg_mod, "OpenKey")
+            hklm = getattr(winreg_mod, "HKEY_LOCAL_MACHINE")
+            query_value = getattr(winreg_mod, "QueryValueEx")
+            with open_key(hklm, r"SOFTWARE\Microsoft\Cryptography") as key:
+                val, _reg_type = query_value(key, "MachineGuid")
+            guid = str(val or "").strip()
+            if guid and _ASCII_MACHINE_ID_RE.fullmatch(guid):
+                return guid.lower()
+        except (ImportError, AttributeError, OSError, ValueError):
+            pass
+        return os.environ.get("COMPUTERNAME") or socket.gethostname() or "unknown"
+
+    return socket.gethostname() or "unknown"
+
+
+@functools.lru_cache(maxsize=1)
+def _read_stable_machine_id() -> str:
+    """Cached stable hardware/OS machine identifier (avoids repeated subprocess forks)."""
+    return _read_stable_machine_id_uncached()
+
+
 def _compute_host_fingerprint() -> str:
-    host = socket.gethostname() or "unknown"
+    machine_id = _read_stable_machine_id()
     uid_part = str(os.getuid()) if hasattr(os, "getuid") else (os.environ.get("USERNAME") or "win")
-    raw = f"{host}|{uid_part}|{sys.platform}".encode("utf-8")
+    raw = f"{machine_id}|{uid_part}|{sys.platform}".encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:32]
 
 
