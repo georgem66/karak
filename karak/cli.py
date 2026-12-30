@@ -2114,16 +2114,41 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
             return 0 if res.valid else 2
 
         if args.baseline_cmd == "re-seal":
+            now_ts = int(time.time())
             priv = self_defense.load_private_key(priv_path)
             seal = self_defense.BaselineSeal.create(
                 integrity_root=integrity_root,
                 private_key=priv,
                 patrol_config_path=cfg_path if cfg_path.exists() else None,
                 baseline_files={"host_baseline": base_path} if base_path.exists() else None,
-                now=int(time.time()),
+                now=now_ts,
             )
             seal.save(seal_path)
-            print(json.dumps({"resealed": True, "sealed_at": seal.sealed_at, "files_count": len(seal.code_manifest)}, sort_keys=True))
+            db_file = state_dir / "guard.sqlite"
+            db_synced = False
+            if db_file.exists() and not db_file.is_symlink():
+                digests = guard_loop._collect_integrity_files(integrity_root)
+                with closing(ledger.open_db(db_file)) as db:
+                    with db:
+                        db.execute("BEGIN IMMEDIATE")
+                        guard_loop._init_guard_tables(db)
+                        db.execute("DELETE FROM guard_baseline_digests")
+                        db.executemany(
+                            "INSERT INTO guard_baseline_digests(path, sha256, recorded_at) VALUES(?,?,?)",
+                            [(rel, digest, now_ts) for rel, digest in sorted(digests.items())],
+                        )
+                db_synced = True
+            print(
+                json.dumps(
+                    {
+                        "resealed": True,
+                        "sealed_at": seal.sealed_at,
+                        "files_count": len(seal.code_manifest),
+                        "guard_digests_synced": db_synced,
+                    },
+                    sort_keys=True,
+                )
+            )
             return 0
     except PermissionError:
         print(json.dumps({"error": "private_path_forbidden"}, sort_keys=True))

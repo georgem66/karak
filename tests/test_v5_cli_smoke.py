@@ -1050,3 +1050,40 @@ def test_v5_cli_provider_add_skips_stdin_keyless_local_gemini_braces_and_watch_o
     err_doc = json.loads(captured_io.err.strip())
     assert err_doc == {"error": "patrol_cycle_error:OperationalError"}
     assert "secret_value_never_leak" not in captured_io.err
+
+
+def test_v5_cli_baseline_reseal_syncs_guard_baseline_digests(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Authorized `karak baseline re-seal` must sync both BaselineSeal and SQLite guard_baseline_digests."""
+    state_dir = tmp_path / "karak_reseal_sync"
+    rc_init, _ = _run_cli_json(
+        capsys,
+        ["init", "--state-dir", str(state_dir), "--non-interactive", "--local-first", "--no-os-keyring", "--json"],
+    )
+    assert rc_init == 0
+
+    # Corrupt one stored digest in guard_baseline_digests to simulate a post-upgrade code change.
+    db_file = state_dir / "guard.sqlite"
+    with closing(ledger.open_db(db_file)) as db:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            guard_loop._init_guard_tables(db)
+            db.execute(
+                "INSERT OR REPLACE INTO guard_baseline_digests(path, sha256, recorded_at) VALUES(?,?,?)",
+                ("cli.py", "0" * 64, 1),
+            )
+
+    rc_rs, rs_out = _run_cli_json(capsys, ["baseline", "re-seal", "--state-dir", str(state_dir), "--json"])
+    assert rc_rs == 0
+    assert rs_out["resealed"] is True
+    assert rs_out["guard_digests_synced"] is True
+
+    rc_ver, ver_out = _run_cli_json(capsys, ["baseline", "verify", "--state-dir", str(state_dir), "--json"])
+    assert rc_ver == 0
+    assert ver_out["valid"] is True
+
+    with closing(ledger.open_db(db_file)) as db:
+        row = db.execute("SELECT sha256 FROM guard_baseline_digests WHERE path='cli.py'").fetchone()
+        assert row is not None and str(row[0]) != "0" * 64
+
