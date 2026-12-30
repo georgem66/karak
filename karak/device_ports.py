@@ -1191,7 +1191,19 @@ class DevicePortWatcher:
                         )
                     )
 
-            # Unsigned network binary (skipped for dev/container loopback & Linux ELF without platform codesign)
+            # Unsigned network binary (skipped for dev/container loopback, Linux ELF without platform
+            # codesign, or an explicit operator-approved baseline whose SHA-256 & path match exactly;
+            # any binary change immediately triggers CRITICAL LISTENER_BINARY_HIJACK above).
+            operator_pinned_unchanged = bool(
+                base is not None
+                and str(base.get("approved_by") or "") == "operator"
+                and (not lst.is_public_bind or str(base.get("interface_scope") or "") == "public")
+                and not _is_temp_exec_path(proc.exe_path)
+                and bool(base.get("exe_sha256"))
+                and bool(proc.exe_sha256)
+                and str(base.get("exe_sha256")) == str(proc.exe_sha256)
+                and (not base.get("exe_path") or str(base.get("exe_path")) == str(proc.exe_path))
+            )
             cs = proc.codesign
             if (
                 attr_ok
@@ -1199,6 +1211,7 @@ class DevicePortWatcher:
                 and cs.platform in {"darwin", "windows"}
                 and (not cs.signed or not cs.valid_signature or cs.adhoc)
                 and not dev_or_container_loopback
+                and not operator_pinned_unchanged
             ):
                 sev = "CRITICAL" if (lst.is_public_bind or _is_temp_exec_path(proc.exe_path)) else "HIGH"
                 alerts.append(

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -1086,4 +1087,174 @@ def test_v5_cli_baseline_reseal_syncs_guard_baseline_digests(
     with closing(ledger.open_db(db_file)) as db:
         row = db.execute("SELECT sha256 FROM guard_baseline_digests WHERE path='cli.py'").fetchone()
         assert row is not None and str(row[0]) != "0" * 64
+
+
+def test_v5_cli_unified_state_dir_persistence_approvals_and_console(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify persistent --state-dir across v5 CLI subcommands, `karak approvals`, and `karak console`."""
+    from karak.site import approvals as site_approvals
+
+    state_dir = tmp_path / "karak_unified_cli"
+    rc_init, _ = _run_cli_json(
+        capsys,
+        ["init", "--state-dir", str(state_dir), "--non-interactive", "--local-first", "--no-os-keyring", "--json"],
+    )
+    assert rc_init == 0
+
+    # 1. `intel-hub import` persists into state_dir/guard.sqlite and `intel-hub list` reads it back!
+    rc_imp, imp_out = _run_cli_json(
+        capsys,
+        ["intel-hub", "import", "--state-dir", str(state_dir), "--stage-prepackaged", "--json"],
+    )
+    assert rc_imp == 0
+    assert len(imp_out["staged"]) >= 5
+
+    rc_lst, lst_out = _run_cli_json(
+        capsys,
+        ["intel-hub", "list", "--state-dir", str(state_dir), "--json"],
+    )
+    assert rc_lst == 0
+    assert len(lst_out["bundles"]) >= 5
+
+    # 2. `ports --record-baseline`, `oss status`, `containment list`, and `status` share state_dir/guard.sqlite.
+    monkeypatch.setattr(host_os, "get_host_os_backend", lambda _p=None: host_os.FakeHostOSBackend())
+    rc_pt, pt_out = _run_cli_json(
+        capsys,
+        ["ports", "--state-dir", str(state_dir), "--record-baseline", "--json"],
+    )
+    assert rc_pt == 0
+    assert "listeners_count" in pt_out
+
+    rc_oss, oss_out = _run_cli_json(capsys, ["oss", "status", "--state-dir", str(state_dir), "--json"])
+    assert rc_oss == 0 and isinstance(oss_out, dict)
+
+    rc_con_ls, con_ls = _run_cli_json(capsys, ["containment", "list", "--state-dir", str(state_dir), "--json"])
+    assert rc_con_ls == 0 and con_ls["leases"] == []
+
+    # 3. `karak approvals list / approve / deny` enforces distinct human operator and logs HMAC audit entry.
+    now = int(time.time())
+    with closing(ledger.open_db(state_dir / "guard.sqlite")) as db:
+        site_approvals.request(
+            db, "k5-cli-approve-1", "device", "contain.ports.demo1", 1, "karak.patrol", now - 5, now + 900
+        )
+        site_approvals.request(
+            db, "k5-cli-deny-2", "device", "contain.ports.demo2", 1, "karak.patrol", now - 5, now + 900
+        )
+
+    rc_st, st_out = _run_cli_json(capsys, ["status", "--state-dir", str(state_dir), "--json"])
+    assert rc_st == 0
+    assert st_out["counts"]["pending_approvals"] == 2
+    assert len(st_out["registered_sensors"]) >= 3
+
+    rc_al, al_out = _run_cli_json(capsys, ["approvals", "list", "--state-dir", str(state_dir), "--json"])
+    assert rc_al == 0 and al_out["count"] == 2
+
+    # Non-human AI operator MUST be rejected!
+    rc_bot, bot_err = _run_cli_json(
+        capsys,
+        ["approvals", "approve", "k5-cli-approve-1", "--operator", "agent.bot", "--state-dir", str(state_dir)],
+    )
+    assert rc_bot == 1 and "non_human_operator_forbidden" in bot_err["error"]
+
+    # Human operator approves & denies cleanly.
+    rc_ok, ok_out = _run_cli_json(
+        capsys,
+        ["approvals", "approve", "k5-cli-approve-1", "--operator", "sec.alice", "--state-dir", str(state_dir), "--json"],
+    )
+    assert rc_ok == 0 and ok_out["decision"] == "APPROVED"
+
+    rc_dn, dn_out = _run_cli_json(
+        capsys,
+        ["approvals", "deny", "k5-cli-deny-2", "--operator", "sec.alice", "--state-dir", str(state_dir), "--json"],
+    )
+    assert rc_dn == 0 and dn_out["decision"] == "DENIED"
+
+    rc_al2, al_out2 = _run_cli_json(capsys, ["approvals", "list", "--state-dir", str(state_dir), "--json"])
+    assert rc_al2 == 0 and al_out2["count"] == 0
+
+    rc_al_all, al_all = _run_cli_json(
+        capsys, ["approvals", "list", "--all", "--state-dir", str(state_dir), "--json"]
+    )
+    assert rc_al_all == 0 and al_all["count"] == 2
+
+    # 4. `karak console` enforces loopback-only host, non-AI operator, and clean `--check-only` bind.
+    rc_pub, pub_err = _run_cli_json(
+        capsys,
+        ["console", "--host", "0.0.0.0", "--port", "0", "--check-only", "--state-dir", str(state_dir)],
+    )
+    assert rc_pub == 1 and "console_loopback_only_host_forbidden" in pub_err["error"]
+
+    rc_mapped, mapped_err = _run_cli_json(
+        capsys,
+        ["console", "--host", "::ffff:127.0.0.1", "--port", "0", "--check-only", "--state-dir", str(state_dir)],
+    )
+    assert rc_mapped == 1 and "console_loopback_only_host_forbidden" in mapped_err["error"]
+
+    # Explicit unset `--token-env` MUST fail closed (never fall back to printing a generated token).
+    monkeypatch.delenv("KARAK_UNSET_CONSOLE_TOK", raising=False)
+    rc_unset, unset_err = _run_cli_json(
+        capsys,
+        [
+            "console",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--token-env",
+            "KARAK_UNSET_CONSOLE_TOK",
+            "--check-only",
+            "--state-dir",
+            str(state_dir),
+        ],
+    )
+    assert rc_unset == 1 and unset_err["error"] == "console_token_env_not_set"
+
+    # IPv6 loopback `::1` binds cleanly with AF_INET6.
+    rc_v6, v6_out = _run_cli_json(
+        capsys,
+        ["console", "--host", "::1", "--port", "0", "--operator", "sec.alice", "--check-only", "--state-dir", str(state_dir), "--json"],
+    )
+    assert rc_v6 == 0 and v6_out["url"].startswith("http://[::1]:")
+
+    rc_ai_c, ai_c_err = _run_cli_json(
+        capsys,
+        ["console", "--host", "127.0.0.1", "--port", "0", "--operator", "ai.bot", "--check-only", "--state-dir", str(state_dir)],
+    )
+    assert rc_ai_c == 1 and "non_human_operator_forbidden" in ai_c_err["error"]
+
+    rc_c1, c1_out = _run_cli_json(
+        capsys,
+        ["console", "--host", "127.0.0.1", "--port", "0", "--operator", "sec.alice", "--check-only", "--state-dir", str(state_dir), "--json"],
+    )
+    assert rc_c1 == 0
+    assert c1_out["status"] == "ready"
+    assert c1_out["token_source"] == "generated"
+    assert len(c1_out["session_token"]) >= 32
+    assert c1_out["login_url"].endswith("/login")
+
+    # Env-supplied token MUST NOT be echoed back to stdout.
+    monkeypatch.setenv("KARAK_TEST_CONSOLE_TOK", "super-secret-console-token-12345")
+    rc_c2, c2_out = _run_cli_json(
+        capsys,
+        [
+            "console",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--operator",
+            "sec.alice",
+            "--token-env",
+            "KARAK_TEST_CONSOLE_TOK",
+            "--check-only",
+            "--state-dir",
+            str(state_dir),
+            "--json",
+        ],
+    )
+    assert rc_c2 == 0
+    assert c2_out["token_source"] == "env"
+    assert "session_token" not in c2_out
+
 

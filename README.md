@@ -70,6 +70,9 @@ karak harden --server --dry-run --cis-level 2 --json
 
 ```bash
 karak ports --json
+karak ports --record-baseline --json
+karak approvals list --json
+karak console --port 8787
 karak malware --scan /path/to/dir --json
 karak spyware scan /path/to/App.app --json
 karak easm scan --domain example.com --json

@@ -168,8 +168,13 @@ def overdue(db: log.DB, now: int, deadline: int) -> int:
     if type(deadline) is not int or deadline < 0:
         raise ValueError("invalid deadline")
     _init(db)
-    return int(db.execute("SELECT count(*) FROM approvals WHERE decision IS NULL "
-                          "AND ? - requested_at > ?", (now, deadline)).fetchone()[0])
+    return int(
+        db.execute(
+            "SELECT count(*) FROM approvals WHERE decision IS NULL "
+            "AND consumed_at IS NULL AND expires > ? AND ? - requested_at > ?",
+            (now, now, deadline),
+        ).fetchone()[0]
+    )
 
 
 def watch_queue(db: log.DB, now: int, deadline: int,

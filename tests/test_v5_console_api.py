@@ -554,3 +554,121 @@ def test_ai_gateway_live_threading_http_server_responses_ollama_and_a2a_delimite
             gate=idor_gate,
         )
 
+
+def test_console_zero_js_browser_login_cookie_and_ui_approval_csrf(tmp_path: Path) -> None:
+    """Verify zero-JS /login HttpOnly SameSite=Strict session cookie, UI CSRF approvals, and /logout."""
+    from urllib.parse import urlencode
+    from karak.site import approvals as site_approvals
+
+    with closing(ledger.open_db()) as db:
+        site_approvals.request(db, "k5-ui-1", "device", "contain.ports.ui1", 1, "karak.patrol", 1000, 2000)
+        con = console_mod.CommandConsole(
+            db,
+            operator_tokens={"tok-browser-secret": "sec.alice"},
+            approvers=frozenset({"sec.alice"}),
+            csrf_token="csrf-browser-xyz",
+            state_dir=tmp_path,
+        )
+
+        # 1. GET /login serves zero-JS dark login form with strict CSP.
+        r_login_get = con.handle_request(method="GET", path="/login", headers={}, now=1050)
+        assert r_login_get.status_code == 200
+        assert "script-src 'none'" in r_login_get.headers["Content-Security-Policy"]
+        assert "action='/login'" in r_login_get.body.decode("utf-8")
+
+        # 2. Unauthenticated browser GET / redirects 303 -> /login, while API still returns 401.
+        r_redir = con.handle_request(
+            method="GET", path="/", headers={"Accept": "text/html"}, now=1050
+        )
+        assert r_redir.status_code == 303 and r_redir.headers["Location"] == "/login"
+        r_api401 = con.handle_request(method="GET", path="/api/v1/status", headers={}, now=1050)
+        assert r_api401.status_code == 401
+
+        # 3. Bad POST /login returns 401 and never echoes submitted token.
+        r_bad = con.handle_request(
+            method="POST",
+            path="/login",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            body_bytes=urlencode({"token": "wrong-secret-tok"}).encode(),
+            now=1050,
+        )
+        assert r_bad.status_code == 401
+        assert "wrong-secret-tok" not in r_bad.body.decode("utf-8")
+
+        # 4. Valid POST /login sets HttpOnly SameSite=Strict cookie and redirects to /.
+        r_ok = con.handle_request(
+            method="POST",
+            path="/login",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            body_bytes=urlencode({"token": "tok-browser-secret"}).encode(),
+            now=1050,
+        )
+        assert r_ok.status_code == 303 and r_ok.headers["Location"] == "/"
+        set_cookie = r_ok.headers["Set-Cookie"]
+        assert "karak_session=" in set_cookie
+        assert "HttpOnly" in set_cookie and "SameSite=Strict" in set_cookie
+        assert "tok-browser-secret" not in set_cookie  # HMAC digest, never raw bearer token
+        cookie_pair = set_cookie.split(";", 1)[0]
+
+        # 5. Authenticated GET / via cookie (even with malformed sibling localhost cookies) renders dashboard.
+        r_dash = con.handle_request(
+            method="GET",
+            path="/",
+            headers={"Cookie": f"bad[key]=1; {cookie_pair}; other=2"},
+            now=1050,
+        )
+        assert r_dash.status_code == 200
+        dash_html = r_dash.body.decode("utf-8")
+        assert "k5-ui-1" in dash_html and "action='/ui/approvals/decide'" in dash_html
+
+        # 5b. Invalid Authorization header MUST fail closed without falling through to valid Cookie!
+        r_bad_hdr = con.handle_request(
+            method="GET",
+            path="/api/v1/status",
+            headers={"Authorization": "Bearer wrong-tok", "Cookie": cookie_pair},
+            now=1050,
+        )
+        assert r_bad_hdr.status_code == 401
+
+        # 6. POST /ui/approvals/decide rejects missing/wrong CSRF with 403.
+        r_nocsrf = con.handle_request(
+            method="POST",
+            path="/ui/approvals/decide",
+            headers={"Cookie": cookie_pair},
+            body_bytes=urlencode({"req_id": "k5-ui-1", "decision": "APPROVE"}).encode(),
+            now=1050,
+        )
+        assert r_nocsrf.status_code == 403
+
+        # 7. POST /ui/approvals/decide with valid CSRF approves cleanly & writes audit log.
+        r_app = con.handle_request(
+            method="POST",
+            path="/ui/approvals/decide",
+            headers={"Cookie": cookie_pair},
+            body_bytes=urlencode(
+                {"csrf_token": "csrf-browser-xyz", "req_id": "k5-ui-1", "decision": "APPROVE"}
+            ).encode(),
+            now=1050,
+        )
+        assert r_app.status_code == 303 and r_app.headers["Location"] == "/"
+        assert site_approvals.status(db, "k5-ui-1", 1051) == "APPROVED"
+
+        # 8. POST /logout requires valid CSRF, clears cookie, AND revokes session server-side!
+        r_lo_bad = con.handle_request(
+            method="POST", path="/logout", headers={"Cookie": cookie_pair}, body_bytes=b"", now=1051
+        )
+        assert r_lo_bad.status_code == 403
+        r_lo_ok = con.handle_request(
+            method="POST",
+            path="/logout",
+            headers={"Cookie": cookie_pair},
+            body_bytes=urlencode({"csrf_token": "csrf-browser-xyz"}).encode(),
+            now=1051,
+        )
+        assert r_lo_ok.status_code == 303 and "Max-Age=0" in r_lo_ok.headers["Set-Cookie"]
+        r_reused = con.handle_request(
+            method="GET", path="/api/v1/status", headers={"Cookie": cookie_pair}, now=1052
+        )
+        assert r_reused.status_code == 401
+
+

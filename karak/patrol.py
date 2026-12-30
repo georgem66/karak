@@ -2106,6 +2106,15 @@ class PatrolEngine:
                 return int(self.db.execute("SELECT count(*) FROM intel_hub_bundles WHERE status='ACTIVE'").fetchone()[0])
             if table == "easm_assets":
                 return int(self.db.execute("SELECT count(*) FROM easm_assets").fetchone()[0])
+            if table == "device_port_baselines":
+                return int(self.db.execute("SELECT count(*) FROM device_port_baselines").fetchone()[0])
+            if table == "approvals" and active_only:
+                return int(
+                    self.db.execute(
+                        "SELECT count(*) FROM approvals WHERE decision IS NULL AND expires > ?",
+                        (ts,),
+                    ).fetchone()[0]
+                )
             return 0
 
         return {
@@ -2136,6 +2145,8 @@ class PatrolEngine:
                 "pki_certificates": _table_count("pki_certificates", active_only=True),
                 "intel_hub_active": _table_count("intel_hub_bundles", active_only=True),
                 "easm_assets": _table_count("easm_assets"),
+                "baselined_ports": _table_count("device_port_baselines"),
+                "pending_approvals": _table_count("approvals", active_only=True),
             },
             "risk_summary": (
                 risk_engine.risk_assessment_to_dict(self.last_risk_assessment)

@@ -97,6 +97,8 @@ def test_queue_stalled_raises_alarm():
         assert approvals.overdue(db, 131, 30) == 1
         assert approvals.watch_queue(db, 131, 30, alarms.append) == 1
         assert alarms == ["APPROVAL_QUEUE_STALLED"]
+        # Expired approvals must not keep the queue permanently stalled.
+        assert approvals.overdue(db, 401, 30) == 0
         approvals.decide(db, "req-1", OWNER, "DENY", 161, APPROVERS, lambda _: None)
         assert approvals.overdue(db, 170, 30) == 0
 

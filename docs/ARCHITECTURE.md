@@ -83,8 +83,9 @@ flowchart TB
 
 ### Plane 6 — 5-Layer AI/MCP/A2A Shield, 5-Pass Scanner, 7-Stage Auto-Patcher & Command Console
 - **Modules:** `karak/ai_guard.py`, `karak/rag_guard.py`, `karak/mcp_guard.py`, `karak/a2a_nhi_guard.py`, `karak/ai_gateway.py`, `karak/llm_pool.py`, `karak/model_assurance.py`, `karak/scanner.py`, `karak/agentic_supply_chain.py`, `karak/autopatch.py`, `karak/sarif.py`, `karak/console.py`, `karak/site/approvals.py`, `karak/licensing.py`, `karak/redteam.py`
-- **Command Console (`console.py`):** Constant-time Bearer auth, strict `X-Karak-CSRF` on all POST mutations, CSP/`X-Frame-Options: DENY`, and full HTML XSS escaping across:
-  - `GET /`, `GET /api/v1/status`, `GET /api/v1/compliance`
+- **Command Console (`console.py` / `karak console`):** Loopback-only (`127.0.0.1`/`::1`) server with constant-time Bearer auth + zero-JS `HttpOnly; SameSite=Strict` cookie login (`GET/POST /login`, `POST /logout`), strict CSRF (`X-Karak-CSRF` / form `csrf_token`) on all POST mutations, CSP `script-src 'none'` / `X-Frame-Options: DENY`, full HTML XSS escaping, and matching CLI human-approval workflow (`karak approvals list|approve|deny`) across:
+  - `GET /`, `GET /login`, `POST /login`, `POST /logout`, `POST /ui/approvals/decide`
+  - `GET /api/v1/status`, `GET /api/v1/compliance`
   - `GET /api/v1/patrol/status`, `GET /api/v1/risk/summary`, `GET /api/v1/forensics/dossiers`
   - `POST /api/v1/approvals/decide`, `POST /api/v1/intel/promote`, `POST /api/v1/deception/allow`, `POST /api/v1/intel-hub/approve`, `POST /api/v1/containment/rollback`
 

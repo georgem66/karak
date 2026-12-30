@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import getpass
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -36,6 +37,7 @@ from karak import (
     aof_guard,
     audit,
     autopatch,
+    console as console_mod,
     containment,
     deception,
     device_ports,
@@ -72,6 +74,7 @@ from karak import (
     threat_intel,
 )
 from karak.adapters import aws_waf, ebpf_runtime, host_os
+from karak.site import approvals as site_approvals
 
 
 def _safe_read_bytes(path: Path | str, *, max_bytes: int = 16 * 1024 * 1024) -> bytes:
@@ -1174,6 +1177,14 @@ def _resolve_db_arg(db_path: str | None, state_dir: Path | None = None) -> Path 
     return resolved
 
 
+def _resolve_cli_db(args: argparse.Namespace) -> Path | str:
+    """Resolve CLI --db / --state-dir, auto-attaching initialized ~/.karak/guard.sqlite when omitted."""
+    db_raw = getattr(args, "db", None)
+    state_raw = getattr(args, "state_dir", None)
+    state_dir = _detect_initialized_state_dir(state_raw, db_raw)
+    return _resolve_db_arg(db_raw, state_dir=state_dir)
+
+
 def _cmd_init(args: argparse.Namespace) -> int:
     try:
         state_dir = _resolve_state_dir(args.state_dir) if args.state_dir else None
@@ -1417,13 +1428,17 @@ def _cmd_status(state_dir_raw: str | None, db_path: str | None) -> int:
         state_dir = _detect_initialized_state_dir(state_dir_raw, db_path)
         db_arg = _resolve_db_arg(db_path, state_dir=state_dir)
         with closing(ledger.open_db(db_arg)) as db:
-            eng, _sub = _hydrate_patrol_runtime(
+            eng, sub_cfg = _hydrate_patrol_runtime(
                 db,
                 state_dir=state_dir,
                 mode="auto",
                 server_mode=False,
                 auto_contain=False,
                 targets=[],
+            )
+            eng.wire_default_subsystems(
+                sub_cfg,
+                honeyfile_manager=deception.HoneyfileManager(db),
             )
             snap = eng.status_snapshot(now=int(time.time()))
             snap["audit_chain_valid"] = audit.verify_audit_chain(db)[0]
@@ -2198,14 +2213,14 @@ def _cmd_watchdog_check(args: argparse.Namespace) -> int:
 
 def _cmd_ports(args: argparse.Namespace) -> int:
     try:
-        db_arg = _resolve_db_arg(args.db)
+        db_arg = _resolve_cli_db(args)
         now = int(time.time())
         with closing(ledger.open_db(db_arg)) as db:
             watcher = device_ports.DevicePortWatcher(db)
             rep = watcher.scan_cycle(now=now)
             recorded = 0
             if args.record_baseline and rep.listeners:
-                recorded = watcher.record_baseline(rep.listeners, now=now)
+                recorded = watcher.record_baseline(rep.listeners, approved_by="operator", now=now)
         payload = {
             "ts": rep.ts,
             "check_state": rep.check_state.value,
@@ -2238,7 +2253,7 @@ def _cmd_ports(args: argparse.Namespace) -> int:
 
 def _cmd_malware(args: argparse.Namespace) -> int:
     try:
-        db_arg = _resolve_db_arg(args.db)
+        db_arg = _resolve_cli_db(args)
         now = int(time.time())
         with closing(ledger.open_db(db_arg)) as db:
             if args.scan:
@@ -2296,7 +2311,7 @@ def _cmd_spyware(args: argparse.Namespace) -> int:
     try:
         if surface.is_private_path(args.path):
             raise PermissionError("private_path_forbidden")
-        db_arg = _resolve_db_arg(args.db)
+        db_arg = _resolve_cli_db(args)
         with closing(ledger.open_db(db_arg)) as db:
             rep = spyware_inspector.inspect_app_bundle(
                 args.path,
@@ -2328,7 +2343,7 @@ def _cmd_spyware(args: argparse.Namespace) -> int:
 
 def _cmd_intel(args: argparse.Namespace) -> int:
     try:
-        db_arg = _resolve_db_arg(args.db)
+        db_arg = _resolve_cli_db(args)
         now = int(time.time())
         action = args.intel_cmd
         with closing(ledger.open_db(db_arg)) as db:
@@ -2412,7 +2427,7 @@ def _cmd_intel(args: argparse.Namespace) -> int:
 
 def _cmd_intel_hub(args: argparse.Namespace) -> int:
     try:
-        db_arg = _resolve_db_arg(args.db)
+        db_arg = _resolve_cli_db(args)
         now = int(time.time())
         action = args.hub_cmd
 
@@ -2646,7 +2661,7 @@ def _cmd_deception(args: argparse.Namespace) -> int:
 
 def _cmd_easm(args: argparse.Namespace) -> int:
     try:
-        db_arg = _resolve_db_arg(args.db)
+        db_arg = _resolve_cli_db(args)
         with closing(ledger.open_db(db_arg)) as db:
             rep = easm.scan_ct_logs(
                 db,
@@ -2762,7 +2777,7 @@ def _cmd_playbook(args: argparse.Namespace) -> int:
 
 def _cmd_oss(args: argparse.Namespace) -> int:
     try:
-        db_arg = _resolve_db_arg(args.db)
+        db_arg = _resolve_cli_db(args)
         now = int(time.time())
         with closing(ledger.open_db(db_arg)) as db:
             if args.oss_cmd == "pin" and args.tool:
@@ -2794,7 +2809,7 @@ def _cmd_oss(args: argparse.Namespace) -> int:
 
 def _cmd_containment(args: argparse.Namespace) -> int:
     try:
-        db_arg = _resolve_db_arg(args.db)
+        db_arg = _resolve_cli_db(args)
         now = int(time.time())
         with closing(ledger.open_db(db_arg)) as db:
             if args.contain_cmd == "list":
@@ -2818,6 +2833,230 @@ def _cmd_containment(args: argparse.Namespace) -> int:
         print(json.dumps({"error": f"containment_error:{type(exc).__name__}:{exc}"}, sort_keys=True))
         return 1
     return 1
+
+
+_NON_HUMAN_OPERATOR_PREFIXES = (
+    site_approvals.BLOCKED_ROLES | frozenset({"llm", "bot", "ai", "karak", "system", "auto", "daemon"})
+)
+
+
+def _validate_human_operator(operator: str) -> str:
+    op = str(operator or "").strip()
+    if not op or not site_approvals.NAME_RE.fullmatch(op):
+        raise ValueError("invalid_operator_id")
+    prefix = re.split(r"[._:/@-]", op.lower(), maxsplit=1)[0]
+    if prefix in _NON_HUMAN_OPERATOR_PREFIXES:
+        raise PermissionError(f"non_human_operator_forbidden:{op}")
+    return op
+
+
+def _is_loopback_host(host: str) -> bool:
+    h = str(host or "").strip().lower()
+    if h == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(h)
+        if getattr(addr, "ipv4_mapped", None) is not None:
+            return False
+        return bool(addr.is_loopback)
+    except ValueError:
+        return False
+
+
+def _cmd_approvals(args: argparse.Namespace) -> int:
+    try:
+        db_arg = _resolve_cli_db(args)
+        now = int(time.time())
+        action = args.approvals_cmd
+        with closing(ledger.open_db(db_arg)) as db:
+            site_approvals._init(db)
+            if action == "list":
+                if args.all:
+                    rows = db.execute(
+                        "SELECT req_id, site, action, revision, requester, requested_at, expires, "
+                        "decision, approver, decided_at, consumed_at "
+                        "FROM approvals ORDER BY requested_at DESC LIMIT 200"
+                    ).fetchall()
+                else:
+                    rows = db.execute(
+                        "SELECT req_id, site, action, revision, requester, requested_at, expires, "
+                        "decision, approver, decided_at, consumed_at "
+                        "FROM approvals WHERE decision IS NULL AND consumed_at IS NULL AND expires > ? "
+                        "ORDER BY requested_at DESC LIMIT 200",
+                        (now,),
+                    ).fetchall()
+                items: list[dict[str, Any]] = []
+                for r in rows:
+                    req_id = str(r[0])
+                    st = site_approvals.status(db, req_id, now)
+                    if not args.all and st != "PENDING":
+                        continue
+                    items.append(
+                        {
+                            "req_id": req_id,
+                            "site": str(r[1]),
+                            "action": str(r[2]),
+                            "revision": int(r[3]),
+                            "requester": str(r[4]),
+                            "requested_at": int(r[5]),
+                            "expires": int(r[6]),
+                            "status": st,
+                            "decision": str(r[7]) if r[7] is not None else None,
+                            "approver": str(r[8]) if r[8] is not None else None,
+                            "decided_at": int(r[9]) if r[9] is not None else None,
+                            "consumed_at": int(r[10]) if r[10] is not None else None,
+                        }
+                    )
+                print(json.dumps({"count": len(items), "approvals": items}, sort_keys=True, indent=2))
+                return 0
+
+            if action in {"approve", "deny"}:
+                operator = _validate_human_operator(args.operator)
+                decision_code = "APPROVE" if action == "approve" else "DENY"
+                alarms: list[str] = []
+                verdict = site_approvals.decide(
+                    db,
+                    str(args.req_id).strip(),
+                    operator,
+                    decision_code,
+                    now,
+                    frozenset({operator}),
+                    alarms.append,
+                )
+                audit.log_tool_call(
+                    db,
+                    ts=now,
+                    tenant_id="cli",
+                    user_id=operator,
+                    session_id="cli-approvals",
+                    job_id=f"approval:{str(args.req_id).strip()}",
+                    retrieved_doc_ids=(),
+                    tool_name="approval_decision",
+                    validated_args={"req_id": str(args.req_id).strip(), "decision": verdict},
+                    policy_verdict="ALLOW",
+                    policy_reason="human_cli_approval",
+                    policy_rev=1,
+                )
+                print(
+                    json.dumps(
+                        {
+                            "req_id": str(args.req_id).strip(),
+                            "decision": verdict,
+                            "operator": operator,
+                            "alarms": alarms,
+                        },
+                        sort_keys=True,
+                        indent=2,
+                    )
+                )
+                return 0
+    except PermissionError as exc:
+        print(json.dumps({"error": str(exc) or "private_path_forbidden"}, sort_keys=True))
+        return 1
+    except (ValueError, LookupError, OSError, sqlite3.Error) as exc:
+        print(json.dumps({"error": f"approvals_error:{type(exc).__name__}:{exc}"}, sort_keys=True))
+        return 1
+    return 1
+
+
+def _cmd_console(args: argparse.Namespace) -> int:
+    try:
+        host = str(args.host or "127.0.0.1").strip()
+        if not _is_loopback_host(host):
+            print(json.dumps({"error": f"console_loopback_only_host_forbidden:{host}"}, sort_keys=True))
+            return 1
+        port = int(args.port)
+        if not (0 <= port <= 65535):
+            print(json.dumps({"error": "invalid_console_port"}, sort_keys=True))
+            return 1
+        operator = _validate_human_operator(args.operator)
+        state_dir = _detect_initialized_state_dir(args.state_dir, args.db)
+        db_arg = _resolve_db_arg(args.db, state_dir=state_dir)
+        patrol_cfg = _load_patrol_json(state_dir)
+        cfg_budget = dict(patrol_cfg.get("budget") or {})
+        daily_max = float(cfg_budget.get("daily_max_usd", 2.0))
+        monthly_max = float(cfg_budget.get("monthly_max_usd", 20.0))
+
+        tok_env = str(getattr(args, "token_env", "") or "").strip()
+        from_env = False
+        if tok_env:
+            session_token = os.environ.get(tok_env, "").strip()
+            if not session_token:
+                print(json.dumps({"error": "console_token_env_not_set"}, sort_keys=True))
+                return 1
+            from_env = True
+        else:
+            session_token = secrets.token_urlsafe(32)
+        if len(session_token) < 16:
+            print(json.dumps({"error": "console_token_too_short_min_16"}, sort_keys=True))
+            return 1
+
+        with closing(ledger.open_db(db_arg)) as db:
+            patrol.init_patrol_tables(db)
+            ov = patrol.get_budget_override(db)
+            if ov is not None:
+                ov_daily, ov_monthly = ov
+                if ov_daily is not None:
+                    daily_max = float(ov_daily)
+                if ov_monthly is not None:
+                    monthly_max = float(ov_monthly)
+            patrol_mode = "DETERMINISTIC_SENTINEL_MODE"
+            if state_dir is not None:
+                try:
+                    eng, _ = _hydrate_patrol_runtime(
+                        db,
+                        state_dir=state_dir,
+                        mode="auto",
+                        server_mode=False,
+                        auto_contain=False,
+                        targets=[],
+                    )
+                    patrol_mode = eng.mode.value
+                except (ValueError, OSError, sqlite3.Error, providers.VaultError):
+                    pass
+
+            con = console_mod.CommandConsole(
+                db,
+                operator_tokens={session_token: operator},
+                approvers=frozenset({operator}),
+                state_dir=state_dir,
+                patrol_mode=patrol_mode,
+                daily_budget_usd=daily_max,
+                monthly_budget_usd=monthly_max,
+                db_path=(db_arg if isinstance(db_arg, Path) else None),
+            )
+            srv = console_mod.create_console_http_server(con, host=host, port=port)
+            try:
+                bound_host, bound_port = srv.server_address[:2]
+                url_host = f"[{bound_host}]" if ":" in str(bound_host) else str(bound_host)
+                payload: dict[str, Any] = {
+                    "status": "listening" if not args.check_only else "ready",
+                    "url": f"http://{url_host}:{bound_port}/",
+                    "login_url": f"http://{url_host}:{bound_port}/login",
+                    "host": str(bound_host),
+                    "port": int(bound_port),
+                    "operator": operator,
+                    "token_source": "env" if from_env else "generated",
+                    "patrol_mode": patrol_mode,
+                    "state_dir": str(state_dir) if state_dir is not None else None,
+                }
+                if not from_env:
+                    payload["session_token"] = session_token
+                print(json.dumps(payload, sort_keys=True, indent=2), flush=True)
+                if args.check_only:
+                    return 0
+                srv.serve_forever(poll_interval=0.5)
+            except KeyboardInterrupt:
+                return 0
+            finally:
+                srv.server_close()
+        return 0
+    except PermissionError as exc:
+        print(json.dumps({"error": str(exc) or "private_path_forbidden"}, sort_keys=True))
+        return 1
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        print(json.dumps({"error": f"console_error:{type(exc).__name__}:{exc}"}, sort_keys=True))
+        return 1
 
 
 def _cmd_forensics(args: argparse.Namespace) -> int:
@@ -3208,13 +3447,15 @@ def main(argv: list[str] | None = None) -> int:
     p_wd.add_argument("--json", action="store_true")
 
     p_ports = sub.add_parser("ports", help="Inspect host listening/outbound sockets and process attribution")
-    p_ports.add_argument("--db", default=":memory:")
+    p_ports.add_argument("--state-dir", default=None)
+    p_ports.add_argument("--db", default=None)
     p_ports.add_argument("--record-baseline", action="store_true")
     p_ports.add_argument("--json", action="store_true")
 
     p_mal = sub.add_parser("malware", help="Run cross-OS persistence FIM or pure-Python Mach-O/ELF/PE binary scan")
     p_mal.add_argument("--scan", default=None, metavar="PATH")
-    p_mal.add_argument("--db", default=":memory:")
+    p_mal.add_argument("--state-dir", default=None)
+    p_mal.add_argument("--db", default=None)
     p_mal.add_argument("--json", action="store_true")
 
     p_spy = sub.add_parser("spyware", help="Inspect desktop app bundles for covert sidecars (Umber Finch v1/v2)")
@@ -3222,14 +3463,16 @@ def main(argv: list[str] | None = None) -> int:
     p_spy_scan = spy_sub.add_parser("scan")
     p_spy_scan.add_argument("path", help="App bundle or directory path")
     p_spy_scan.add_argument("--app-id", default="")
-    p_spy_scan.add_argument("--db", default=":memory:")
+    p_spy_scan.add_argument("--state-dir", default=None)
+    p_spy_scan.add_argument("--db", default=None)
     p_spy_scan.add_argument("--json", action="store_true")
 
     p_int = sub.add_parser("intel", help="Live Tier-1 threat intel sync & Tier-2 quarantined OSINT radar")
     int_sub = p_int.add_subparsers(dest="intel_cmd", required=True)
     for iname in ("sync", "radar", "ingest-post", "triage", "promote"):
         sp = int_sub.add_parser(iname)
-        sp.add_argument("--db", default=":memory:")
+        sp.add_argument("--state-dir", default=None)
+        sp.add_argument("--db", default=None)
         sp.add_argument("--json", action="store_true")
         if iname == "radar":
             sp.add_argument("--feed-url", default=None)
@@ -3246,7 +3489,8 @@ def main(argv: list[str] | None = None) -> int:
     hub_sub = p_hub.add_subparsers(dest="hub_cmd", required=True)
     for hname in ("import", "validate", "approve", "list", "export-navigator"):
         sp = hub_sub.add_parser(hname)
-        sp.add_argument("--db", default=":memory:")
+        sp.add_argument("--state-dir", default=None)
+        sp.add_argument("--db", default=None)
         sp.add_argument("--json", action="store_true")
         if hname in {"import", "validate"}:
             sp.add_argument("--format", choices=("stix", "misp", "sigma", "yara", "suricata"), default=None)
@@ -3285,7 +3529,8 @@ def main(argv: list[str] | None = None) -> int:
     p_easm_scan = easm_sub.add_parser("scan")
     p_easm_scan.add_argument("--domain", required=True)
     p_easm_scan.add_argument("--known-host", action="append", default=None)
-    p_easm_scan.add_argument("--db", default=":memory:")
+    p_easm_scan.add_argument("--state-dir", default=None)
+    p_easm_scan.add_argument("--db", default=None)
     p_easm_scan.add_argument("--json", action="store_true")
 
     p_risk = sub.add_parser("risk", help="Quantitative FAIR Monte Carlo + CVSS 3.1 + CTEM + CSF 2.0/D3FEND risk")
@@ -3309,19 +3554,22 @@ def main(argv: list[str] | None = None) -> int:
     oss_sub = p_oss.add_subparsers(dest="oss_cmd", required=True)
     for oname in ("status", "pin"):
         sp = oss_sub.add_parser(oname)
-        sp.add_argument("--db", default=":memory:")
+        sp.add_argument("--state-dir", default=None)
+        sp.add_argument("--db", default=None)
         sp.add_argument("--tool", default=None)
         sp.add_argument("--json", action="store_true")
 
     p_con = sub.add_parser("containment", help="List or roll back active 1-hour atomic containment leases")
     con_sub = p_con.add_subparsers(dest="contain_cmd", required=True)
     p_con_list = con_sub.add_parser("list")
-    p_con_list.add_argument("--db", default=":memory:")
+    p_con_list.add_argument("--state-dir", default=None)
+    p_con_list.add_argument("--db", default=None)
     p_con_list.add_argument("--active-only", action="store_true")
     p_con_list.add_argument("--json", action="store_true")
     p_con_rb = con_sub.add_parser("rollback")
     p_con_rb.add_argument("lease_id")
-    p_con_rb.add_argument("--db", default=":memory:")
+    p_con_rb.add_argument("--state-dir", default=None)
+    p_con_rb.add_argument("--db", default=None)
     p_con_rb.add_argument("--reason", default="operator_rollback")
     p_con_rb.add_argument("--json", action="store_true")
 
@@ -3340,6 +3588,31 @@ def main(argv: list[str] | None = None) -> int:
     p_for_v.add_argument("dossier_dir")
     p_for_v.add_argument("--pubkey", default=None)
     p_for_v.add_argument("--json", action="store_true")
+
+    p_app = sub.add_parser("approvals", help="List, approve, or deny pending human approval requests")
+    app_sub = p_app.add_subparsers(dest="approvals_cmd", required=True)
+    p_app_list = app_sub.add_parser("list")
+    p_app_list.add_argument("--state-dir", default=None)
+    p_app_list.add_argument("--db", default=None)
+    p_app_list.add_argument("--all", action="store_true", help="Include approved, denied, expired, and consumed rows")
+    p_app_list.add_argument("--json", action="store_true")
+    for aname in ("approve", "deny"):
+        sp = app_sub.add_parser(aname)
+        sp.add_argument("req_id", help="Approval request ID (e.g. k5-...)")
+        sp.add_argument("--operator", required=True, help="Distinct human operator identity (e.g. sec.alice)")
+        sp.add_argument("--state-dir", default=None)
+        sp.add_argument("--db", default=None)
+        sp.add_argument("--json", action="store_true")
+
+    p_con_ui = sub.add_parser("console", help="Start the local-only zero-JS Karak Web Command Console")
+    p_con_ui.add_argument("--state-dir", default=None)
+    p_con_ui.add_argument("--db", default=None)
+    p_con_ui.add_argument("--host", default="127.0.0.1", help="Loopback bind host (127.0.0.1 or ::1 only)")
+    p_con_ui.add_argument("--port", type=int, default=8787)
+    p_con_ui.add_argument("--operator", default="owner.operator", help="Human operator identity")
+    p_con_ui.add_argument("--token-env", default="", help="Optional env var holding >=16 char operator session token")
+    p_con_ui.add_argument("--check-only", action="store_true", help="Bind, print startup metadata, and exit cleanly")
+    p_con_ui.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
     if args.command == "audit":
@@ -3471,6 +3744,10 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_containment(args)
     if args.command == "forensics":
         return _cmd_forensics(args)
+    if args.command == "approvals":
+        return _cmd_approvals(args)
+    if args.command == "console":
+        return _cmd_console(args)
     return 1
 
 

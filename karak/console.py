@@ -13,6 +13,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import stat
 import tempfile
@@ -43,6 +44,8 @@ from karak.site import approvals
 
 MAX_CONSOLE_BODY_BYTES = 256 * 1024
 MAX_MANIFEST_BYTES = 256 * 1024
+_MAX_COOKIE_HEADER_BYTES = 4096
+_SESSION_COOKIE_NAME = "karak_session"
 _BLOCKED_OPERATOR_ROLES = approvals.BLOCKED_ROLES | frozenset({"llm", "bot", "ai"})
 _VALID_ALLOW_SUBJECT_KINDS = frozenset({"comm", "exe_sha256", "exe_path", "signing_id"})
 
@@ -103,6 +106,7 @@ class CommandConsole:
         self._db_path = Path(db_path) if db_path is not None else _detect_db_file_path(db)
         self._lock = threading.RLock()
         self._operator_tokens = {k: v for k, v in operator_tokens.items() if k and v}
+        self._active_sessions: dict[str, str] = {}
         self._approvers = frozenset(approvers)
         self.csrf_token = csrf_token or secrets.token_hex(24)
         self._license_tier = license_tier
@@ -157,18 +161,62 @@ class CommandConsole:
                 pass
         return self._patrol_mode, ""
 
+    def _extract_session_cookie(self, headers: dict[str, str]) -> str:
+        cookie_raw = headers.get("cookie", "")
+        if not cookie_raw or len(cookie_raw) > _MAX_COOKIE_HEADER_BYTES:
+            return ""
+        for part in cookie_raw.split(";"):
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            if k.strip() == _SESSION_COOKIE_NAME:
+                val = v.strip()
+                if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+                    val = val[1:-1].strip()
+                return val
+        return ""
+
+    def _create_session(self, operator_id: str) -> str:
+        sid = secrets.token_hex(32)
+        with self._lock:
+            if len(self._active_sessions) >= 64:
+                oldest = next(iter(self._active_sessions))
+                self._active_sessions.pop(oldest, None)
+            self._active_sessions[sid] = operator_id
+        return sid
+
+    def _revoke_session(self, presented_sid: str) -> None:
+        if not presented_sid:
+            return
+        with self._lock:
+            for sid in list(self._active_sessions):
+                if hmac.compare_digest(presented_sid, sid):
+                    self._active_sessions.pop(sid, None)
+
     def _authenticate(self, headers: dict[str, str]) -> str | None:
         auth = headers.get("authorization", "")
-        if not auth.lower().startswith("bearer "):
-            return None
-        presented = auth[7:].strip()
-        for tok, operator_id in self._operator_tokens.items():
-            if hmac.compare_digest(presented, tok):
-                return operator_id
+        if auth:
+            if not auth.lower().startswith("bearer "):
+                return None
+            presented = auth[7:].strip()
+            matched_op: str | None = None
+            for tok, operator_id in self._operator_tokens.items():
+                if hmac.compare_digest(presented, tok):
+                    matched_op = operator_id
+            return matched_op
+        presented_cookie = self._extract_session_cookie(headers)
+        if presented_cookie:
+            with self._lock:
+                sessions = list(self._active_sessions.items())
+            matched_op = None
+            for sid, operator_id in sessions:
+                if hmac.compare_digest(presented_cookie, sid):
+                    matched_op = operator_id
+            return matched_op
         return None
 
-    def _check_csrf(self, headers: dict[str, str]) -> bool:
-        presented = headers.get("x-karak-csrf", "").strip()
+    def _check_csrf(self, headers: dict[str, str], form_csrf: str = "") -> bool:
+        presented = (headers.get("x-karak-csrf", "") or form_csrf).strip()
         return bool(presented) and hmac.compare_digest(presented, self.csrf_token)
 
     def _collect_active_observation_gaps(self, db: ledger.DB) -> list[dict[str, Any]]:
@@ -497,7 +545,36 @@ class CommandConsole:
         dossiers.sort(key=lambda d: (-int(d["sealed_at"]), str(d["incident_id"])))
         return {"count": len(dossiers), "dossiers": dossiers}
 
-    def _render_dashboard_html(self, status: dict[str, Any]) -> str:
+    def _render_login_html(self, *, error_msg: str = "") -> str:
+        parts = [
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'>",
+            "<title>Karak Command Console — Operator Sign In</title>",
+            "<style>body{font-family:system-ui,-apple-system,sans-serif;background:#090c12;color:#e5e7eb;",
+            "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;}",
+            ".box{background:#111621;border:1px solid #253047;border-radius:12px;padding:2rem;width:100%;max-width:420px;}",
+            "h1{margin:0 0 .5rem;font-size:1.35rem;color:#f8fafc;}p{color:#94a3b8;font-size:.92rem;}",
+            "input{width:100%;box-sizing:border-box;padding:.65rem .75rem;border-radius:8px;border:1px solid #334155;",
+            "background:#0b101b;color:#f8fafc;margin:.75rem 0 1rem;font-family:ui-monospace,monospace;}",
+            "button{width:100%;padding:.65rem 1rem;border:0;border-radius:8px;background:#0ea5e9;color:#081018;",
+            "font-weight:700;cursor:pointer;}.err{background:#3b1219;border:1px solid #dc2626;color:#fca5a5;",
+            "padding:.6rem .75rem;border-radius:8px;margin-bottom:.75rem;font-size:.88rem;}</style></head><body>",
+            "<div class='box'><h1>Karak Command Console</h1>",
+            "<p>Localhost-only zero-JS operator console. Paste the single-session operator token printed by <code>karak console</code>.</p>",
+        ]
+        if error_msg:
+            parts.append(f"<div class='err'>{html.escape(error_msg)}</div>")
+        parts.extend(
+            [
+                "<form method='POST' action='/login'>",
+                "<label for='tok'>Session Token</label>",
+                "<input id='tok' name='token' type='password' autocomplete='off' required autofocus>",
+                "<button type='submit'>Sign In</button>",
+                "</form></div></body></html>",
+            ]
+        )
+        return "".join(parts)
+
+    def _render_dashboard_html(self, status: dict[str, Any], *, operator: str = "") -> str:
         obs_gaps = status.get("active_observation_gaps") or []
         hold_items = [
             f"<li><code>{html.escape(h['tenant'])}:{html.escape(h['subject'])}</code> ({html.escape(h['state'])})</li>"
@@ -516,23 +593,46 @@ class CommandConsole:
             f"(failures={int(g['consecutive_failures'])}, heals={int(g['heal_attempts'])})</li>"
             for g in obs_gaps
         ) or "<li>None — All Sensors Reporting</li>"
-        approvals_html = "".join(
-            f"<li><code>{html.escape(a['req_id'])}</code> — {html.escape(a['action'])} (by {html.escape(a['requester'])})</li>"
-            for a in status["pending_approvals"]
-        ) or "<li>No pending approvals</li>"
+        csrf_esc = html.escape(self.csrf_token, quote=True)
+        approval_items: list[str] = []
+        for a in status["pending_approvals"]:
+            req_esc = html.escape(a["req_id"], quote=True)
+            approval_items.append(
+                f"<li><code>{html.escape(a['req_id'])}</code> — {html.escape(a['action'])} "
+                f"(by {html.escape(a['requester'])}) "
+                f"<form method='POST' action='/ui/approvals/decide' style='display:inline;margin-left:.5rem;'>"
+                f"<input type='hidden' name='csrf_token' value='{csrf_esc}'>"
+                f"<input type='hidden' name='req_id' value='{req_esc}'>"
+                f"<button type='submit' name='decision' value='APPROVE' class='btn-ok'>Approve</button> "
+                f"<button type='submit' name='decision' value='DENY' class='btn-no'>Deny</button>"
+                f"</form></li>"
+            )
+        approvals_html = "".join(approval_items) or "<li>No pending approvals</li>"
         chain_badge = "VALID" if status["audit_chain_valid"] else "TAMPER ALERT"
+        op_bar = (
+            f" | <strong>Operator:</strong> {html.escape(operator)}"
+            if operator
+            else ""
+        )
         return (
             "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
             "<title>Karak Command Console</title>"
-            "<style>body{font-family:system-ui,sans-serif;background:#090c12;color:#e5e7eb;margin:2rem;}"
+            "<style>body{font-family:system-ui,-apple-system,sans-serif;background:#090c12;color:#e5e7eb;margin:2rem;max-width:1040px;}"
+            ".hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;}"
             ".card{background:#111621;border:1px solid #253047;border-radius:10px;padding:1rem 1.25rem;margin-bottom:1rem;}"
-            "code{color:#38bdf8;}</style></head><body>"
-            f"<h1>Karak Command Console <small>({html.escape(status['license_tier'])})</small></h1>"
+            "code{color:#38bdf8;}a.btn,button{border-radius:6px;padding:.3rem .65rem;font-size:.82rem;cursor:pointer;text-decoration:none;border:1px solid #334155;background:#1e293b;color:#e2e8f0;}"
+            ".btn-ok{background:#065f46;border-color:#10b981;color:#ecfdf5;}.btn-no{background:#7f1d1d;border-color:#ef4444;color:#fef2f2;}"
+            "li{margin:.4rem 0;}</style></head><body>"
+            f"<div class='hdr'><h1>Karak Command Console <small>({html.escape(status['license_tier'])})</small></h1>"
+            f"<div><a class='btn' href='/'>Refresh</a> "
+            f"<form method='POST' action='/logout' style='display:inline;margin-left:.4rem;'>"
+            f"<input type='hidden' name='csrf_token' value='{csrf_esc}'>"
+            "<button type='submit'>Sign Out</button></form></div></div>"
             f"<div class='card'><strong>Patrol Mode:</strong> {html.escape(str(status.get('patrol_mode', '')))} | "
             f"<strong>Audit Chain:</strong> {html.escape(chain_badge)} | "
             f"<strong>Idle Model Calls:</strong> 0 | "
             f"<strong>Active Observation Gaps:</strong> {len(obs_gaps)} | "
-            f"<strong>Quarantined OSINT:</strong> {int(status['quarantined_osint_count'])}</div>"
+            f"<strong>Quarantined OSINT:</strong> {int(status['quarantined_osint_count'])}{op_bar}</div>"
             f"<div class='card'><h2>Active Holds</h2><ul>{holds_html}</ul></div>"
             f"<div class='card'><h2>Active Observation Gaps</h2><ul>{gaps_html}</ul></div>"
             f"<div class='card'><h2>Pending Human Approvals</h2><ul>{approvals_html}</ul></div>"
@@ -558,22 +658,117 @@ class CommandConsole:
     ) -> ConsoleResponse:
         ts = int(time.time()) if now is None else int(now)
         norm_hdrs = {k.lower(): v for k, v in headers.items()}
-        operator = self._authenticate(norm_hdrs)
-        if operator is None:
-            return self._json_resp(401, {"error": "unauthorized_operator"})
-
         parsed_url = urlparse(path)
         route = parsed_url.path
         query_params = parse_qs(parsed_url.query)
         m = method.upper()
+
+        if m == "GET" and route == "/login":
+            return ConsoleResponse(
+                200,
+                "text/html; charset=utf-8",
+                self._render_login_html().encode("utf-8"),
+                dict(SECURITY_HEADERS),
+            )
+
+        if m == "POST" and route == "/login":
+            if len(body_bytes) > MAX_CONSOLE_BODY_BYTES:
+                return self._json_resp(413, {"error": "payload_too_large"})
+            try:
+                form = parse_qs(body_bytes.decode("utf-8"), keep_blank_values=False)
+            except UnicodeDecodeError:
+                form = {}
+            presented = str((form.get("token") or [""])[0]).strip()
+            matched_op: str | None = None
+            for tok, op_id in self._operator_tokens.items():
+                if presented and hmac.compare_digest(presented, tok):
+                    matched_op = op_id
+            if matched_op is None:
+                return ConsoleResponse(
+                    401,
+                    "text/html; charset=utf-8",
+                    self._render_login_html(error_msg="Invalid session token.").encode("utf-8"),
+                    dict(SECURITY_HEADERS),
+                )
+            sid = self._create_session(matched_op)
+            hdrs_out = dict(SECURITY_HEADERS)
+            hdrs_out["Set-Cookie"] = (
+                f"{_SESSION_COOKIE_NAME}={sid}; "
+                "HttpOnly; SameSite=Strict; Path=/"
+            )
+            hdrs_out["Location"] = "/"
+            return ConsoleResponse(303, "text/plain; charset=utf-8", b"See Other", hdrs_out)
+
+        operator = self._authenticate(norm_hdrs)
+        if operator is None:
+            if m == "GET" and route == "/" and "text/html" in norm_hdrs.get("accept", "").lower():
+                hdrs_out = dict(SECURITY_HEADERS)
+                hdrs_out["Location"] = "/login"
+                return ConsoleResponse(303, "text/plain; charset=utf-8", b"See Other", hdrs_out)
+            return self._json_resp(401, {"error": "unauthorized_operator"})
 
         with self._lock:
             db, should_close = self._open_request_db()
             try:
                 if m == "GET" and route == "/":
                     st = self._collect_status(db, ts)
-                    html_body = self._render_dashboard_html(st).encode("utf-8")
+                    html_body = self._render_dashboard_html(st, operator=operator).encode("utf-8")
                     return ConsoleResponse(200, "text/html; charset=utf-8", html_body, dict(SECURITY_HEADERS))
+
+                if m == "POST" and route == "/logout":
+                    if len(body_bytes) > MAX_CONSOLE_BODY_BYTES:
+                        return self._json_resp(413, {"error": "payload_too_large"})
+                    try:
+                        form = parse_qs(body_bytes.decode("utf-8"), keep_blank_values=False)
+                    except UnicodeDecodeError:
+                        form = {}
+                    form_csrf = str((form.get("csrf_token") or [""])[0])
+                    if not self._check_csrf(norm_hdrs, form_csrf=form_csrf):
+                        return self._json_resp(403, {"error": "csrf_token_invalid"})
+                    self._revoke_session(self._extract_session_cookie(norm_hdrs))
+                    hdrs_out = dict(SECURITY_HEADERS)
+                    hdrs_out["Set-Cookie"] = (
+                        f"{_SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+                    )
+                    hdrs_out["Location"] = "/login"
+                    return ConsoleResponse(303, "text/plain; charset=utf-8", b"See Other", hdrs_out)
+
+                if m == "POST" and route == "/ui/approvals/decide":
+                    if len(body_bytes) > MAX_CONSOLE_BODY_BYTES:
+                        return self._json_resp(413, {"error": "payload_too_large"})
+                    try:
+                        form = parse_qs(body_bytes.decode("utf-8"), keep_blank_values=False)
+                    except UnicodeDecodeError:
+                        return self._json_resp(400, {"error": "invalid_form"})
+                    form_csrf = str((form.get("csrf_token") or [""])[0])
+                    if not self._check_csrf(norm_hdrs, form_csrf=form_csrf):
+                        return self._json_resp(403, {"error": "csrf_token_invalid"})
+                    if not self._is_authorized_human(operator):
+                        return self._json_resp(403, {"error": "approval_denied:not_an_approver"})
+                    req_id = str((form.get("req_id") or [""])[0]).strip()
+                    decision = str((form.get("decision") or [""])[0]).strip().upper()
+                    alarms: list[str] = []
+                    try:
+                        verdict = approvals.decide(db, req_id, operator, decision, ts, self._approvers, alarms.append)
+                    except (ValueError, PermissionError, LookupError) as exc:
+                        return self._json_resp(400, {"error": str(exc)})
+                    audit.log_tool_call(
+                        db,
+                        ts=ts,
+                        tenant_id="console",
+                        user_id=operator,
+                        session_id="console-ui",
+                        job_id=f"approval:{req_id}",
+                        retrieved_doc_ids=(),
+                        tool_name="approval_decision",
+                        validated_args={"req_id": req_id, "decision": verdict},
+                        policy_verdict="ALLOW",
+                        policy_reason="human_console_approval",
+                        policy_rev=1,
+                    )
+                    hdrs_out = dict(SECURITY_HEADERS)
+                    hdrs_out["Location"] = "/"
+                    return ConsoleResponse(303, "text/plain; charset=utf-8", b"See Other", hdrs_out)
 
                 if m == "GET" and route == "/api/v1/status":
                     return self._json_resp(200, self._collect_status(db, ts))
@@ -808,7 +1003,11 @@ def create_console_http_server(
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
+    addr_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+
     class _ConsoleHTTPServer(ThreadingHTTPServer):
+        address_family = addr_family
+
         def server_close(self) -> None:
             super().server_close()
             if temp_dir_obj is not None:

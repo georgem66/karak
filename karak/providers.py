@@ -190,16 +190,28 @@ def _validate_vault_id(vault_id: str) -> str:
     return vault_id
 
 
+def _safe_hostname() -> str:
+    try:
+        return socket.gethostname() or "unknown"
+    except OSError:
+        return "unknown"
+
+
 def _read_bounded_ascii_id(path: str, *, max_bytes: int = 128) -> str:
     """Read a bounded regular ASCII machine-id file without following symlinks."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     fd = -1
     try:
         fd = os.open(path, flags)
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
             return ""
-        raw = os.read(fd, max_bytes)
+        raw = os.read(fd, max_bytes + 1)
     except OSError:
         return ""
     finally:
@@ -208,6 +220,8 @@ def _read_bounded_ascii_id(path: str, *, max_bytes: int = 128) -> str:
                 os.close(fd)
             except OSError:
                 pass
+    if len(raw) > max_bytes:
+        return ""
     try:
         val = raw.decode("ascii").strip()
     except UnicodeDecodeError:
@@ -258,14 +272,14 @@ def _read_stable_machine_id_uncached(
                     return local_name
         except (OSError, subprocess.SubprocessError):
             pass
-        return socket.gethostname() or "unknown"
+        return _safe_hostname()
 
     if plat.startswith("linux"):
         for cand in linux_id_paths:
             mid = _read_bounded_ascii_id(cand, max_bytes=128)
             if mid:
                 return mid.lower()
-        return socket.gethostname() or "unknown"
+        return _safe_hostname()
 
     if plat == "win32":
         try:
@@ -273,16 +287,23 @@ def _read_stable_machine_id_uncached(
             open_key = getattr(winreg_mod, "OpenKey")
             hklm = getattr(winreg_mod, "HKEY_LOCAL_MACHINE")
             query_value = getattr(winreg_mod, "QueryValueEx")
-            with open_key(hklm, r"SOFTWARE\Microsoft\Cryptography") as key:
+            access = int(getattr(winreg_mod, "KEY_READ", 0x20019)) | int(
+                getattr(winreg_mod, "KEY_WOW64_64KEY", 0x0100)
+            )
+            try:
+                cm = open_key(hklm, r"SOFTWARE\Microsoft\Cryptography", 0, access)
+            except TypeError:
+                cm = open_key(hklm, r"SOFTWARE\Microsoft\Cryptography")
+            with cm as key:
                 val, _reg_type = query_value(key, "MachineGuid")
             guid = str(val or "").strip()
             if guid and _ASCII_MACHINE_ID_RE.fullmatch(guid):
                 return guid.lower()
         except (ImportError, AttributeError, OSError, ValueError):
             pass
-        return os.environ.get("COMPUTERNAME") or socket.gethostname() or "unknown"
+        return os.environ.get("COMPUTERNAME") or _safe_hostname()
 
-    return socket.gethostname() or "unknown"
+    return _safe_hostname()
 
 
 @functools.lru_cache(maxsize=1)
