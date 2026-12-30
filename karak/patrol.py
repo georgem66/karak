@@ -1134,7 +1134,7 @@ class PatrolTriageEngine:
         cloud_pool: llm_pool.ModelPool | None = None,
         local_pool: llm_pool.ModelPool | None = None,
         token_ledger: TokenLedger | None = None,
-        l1_timeout_seconds: float = 12.0,
+        l1_timeout_seconds: float = 25.0,
         l2_timeout_seconds: float = 30.0,
         estimated_l1_usd: float = 0.005,
         estimated_l2_usd: float = 0.025,
@@ -1142,8 +1142,8 @@ class PatrolTriageEngine:
         self.cloud_pool = cloud_pool
         self.local_pool = local_pool
         self.token_ledger = token_ledger if token_ledger is not None else TokenLedger()
-        self.l1_timeout_seconds = min(12.0, max(0.1, float(l1_timeout_seconds)))
-        self.l2_timeout_seconds = min(30.0, max(0.1, float(l2_timeout_seconds)))
+        self.l1_timeout_seconds = min(25.0, max(0.1, float(l1_timeout_seconds)))
+        self.l2_timeout_seconds = min(45.0, max(0.1, float(l2_timeout_seconds)))
         self.estimated_l1_usd = max(0.0, float(estimated_l1_usd))
         self.estimated_l2_usd = max(0.0, float(estimated_l2_usd))
 
@@ -1263,7 +1263,9 @@ class PatrolTriageEngine:
                 ) as exc:
                     self.token_ledger.rollback(db, tx_id)
                     committed = True
-                    last_reason = f"{type(exc).__name__}:{exc}"
+                    last_reason = rag_guard.sanitize_for_model_context(
+                        f"{type(exc).__name__}:{exc}"
+                    )[:128]
                     if target_mode == PatrolMode.FULL_AUTONOMOUS:
                         next_mode = (
                             PatrolMode.LOCAL_LLM_FALLBACK
@@ -1493,6 +1495,11 @@ class PatrolCycleReport:
                     "provider": d.provider,
                     "downgrade_blocked": d.downgrade_blocked,
                     "usd_spent": d.usd_spent,
+                    **(
+                        {"fallback_reason": rag_guard.sanitize_for_model_context(d.fallback_reason)[:128]}
+                        if d.fallback_reason
+                        else {}
+                    ),
                 }
                 for d in self.triage_decisions
             ],
@@ -2701,6 +2708,26 @@ class PatrolEngine:
                     model_calls += 1
                     tokens_spent += dec.tokens_in + dec.tokens_out
                     usd_spent += dec.usd_spent
+                if (
+                    dec.tier == "L1"
+                    and dec.provider != "deterministic"
+                    and (dec.action == "ESCALATE" or sig.severity == "CRITICAL")
+                    and self.mode in {PatrolMode.FULL_AUTONOMOUS, PatrolMode.LOCAL_LLM_FALLBACK}
+                ):
+                    dec_l2, updated_mode_l2 = self.triage_engine.triage(
+                        self.db,
+                        sig,
+                        mode=self.mode,
+                        now=ts,
+                        l0_hold=l0_hold,
+                        tier="L2",
+                    )
+                    self.mode = updated_mode_l2
+                    if dec_l2.tier == "L2" and dec_l2.provider != "deterministic":
+                        triage_decisions.append(dec_l2)
+                        model_calls += 1
+                        tokens_spent += dec_l2.tokens_in + dec_l2.tokens_out
+                        usd_spent += dec_l2.usd_spent
 
             try:
                 audit.log_tool_call(

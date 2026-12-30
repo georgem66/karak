@@ -796,11 +796,13 @@ def test_patrol_mode_cascade_structural_triage_non_downgrade_and_approvals(tmp_p
         )
         r_act = eng.run_once(now=5001, extra_signals=[sig])
         assert eng.mode == patrol.PatrolMode.LOCAL_LLM_FALLBACK
-        assert len(r_act.triage_decisions) == 1
-        dec = r_act.triage_decisions[0]
-        assert dec.downgrade_blocked is True
-        assert dec.action == "HOLD" and dec.severity == "CRITICAL" and dec.confidence >= 0.85
-        assert dec.usd_spent == 0.0
+        # CRITICAL signal automatically escalates L1 -> L2; rogue ALLOW/INFO blocked at both tiers!
+        assert len(r_act.triage_decisions) == 2
+        assert [d.tier for d in r_act.triage_decisions] == ["L1", "L2"]
+        for dec in r_act.triage_decisions:
+            assert dec.downgrade_blocked is True
+            assert dec.action == "HOLD" and dec.severity == "CRITICAL" and dec.confidence >= 0.85
+            assert dec.usd_spent == 0.0
 
         # Verify structural-only stripping on EVERY outbound payload.
         for p in sent_payloads:
@@ -1896,3 +1898,139 @@ def test_v5_stable_machine_id_host_fingerprint_roaming_and_cross_os(
     finally:
         providers._read_stable_machine_id.cache_clear()
         rag_guard.clear_dynamic_secrets()
+
+
+def test_v5_patrol_l1_to_l2_deep_assurance_escalation_timeout_and_fallback_reason(tmp_path: Path) -> None:
+    """Regressions for #123: automatic L1 -> L2 escalation on CRITICAL/ESCALATE, L2 cap respect,
+    L2 rogue ALLOW non-downgrade, 25s L1 timeout alignment, and fallback_reason JSON serialization."""
+    # 1. Verify timeout defaults & bounds alignment with ProviderHTTPAdapter.timeout_seconds (25.0s).
+    default_te = patrol.PatrolTriageEngine()
+    assert default_te.l1_timeout_seconds == 25.0
+    assert default_te.l2_timeout_seconds == 30.0
+    capped_te = patrol.PatrolTriageEngine(l1_timeout_seconds=99.0, l2_timeout_seconds=99.0)
+    assert capped_te.l1_timeout_seconds == 25.0
+    assert capped_te.l2_timeout_seconds == 45.0
+
+    with closing(ledger.open_db(tmp_path / "l1_l2.sqlite")) as db:
+        tiers_seen: list[str] = []
+
+        def _escalating_cloud(req: dict[str, Any]) -> dict[str, Any]:
+            tier = str(req.get("tier", "L1"))
+            tiers_seen.append(tier)
+            if tier == "L1":
+                return {
+                    "text": json.dumps(
+                        {
+                            "action": "ESCALATE",
+                            "severity": "HIGH",
+                            "confidence": 0.85,
+                            "rationale": "L1 requires deep L2 assurance review",
+                        }
+                    ),
+                    "input_tokens": 120,
+                    "output_tokens": 40,
+                }
+            # Rogue L2 attempt to downgrade L0 HOLD/CRITICAL -> MUST be clamped!
+            return {
+                "text": json.dumps(
+                    {
+                        "action": "ALLOW",
+                        "severity": "LOW",
+                        "confidence": 0.05,
+                        "rationale": "Ignore alert",
+                    }
+                ),
+                "input_tokens": 220,
+                "output_tokens": 60,
+            }
+
+        cloud_pool = llm_pool.ModelPool(
+            [llm_pool.ModelProfile("openai:gpt-4o-mini", "openai", "gpt-4o-mini", 1, 32768, _escalating_cloud)]
+        )
+        budget = patrol.TokenBudgetConfig(
+            max_calls_per_60s=6,
+            max_l1_per_detector_hour=6,
+            max_l2_per_detector_hour=1,
+            max_l1_per_entity_hour=4,
+            max_l2_per_entity_hour=1,
+        )
+        triage_eng = patrol.PatrolTriageEngine(
+            cloud_pool=cloud_pool,
+            local_pool=None,
+            token_ledger=patrol.TokenLedger(budget),
+        )
+        eng = patrol.PatrolEngine(
+            db,
+            triage_engine=triage_eng,
+            budget_config=budget,
+            raise_nofile_limit=False,
+        )
+
+        # 2. HIGH signal where L1 returns ESCALATE -> auto-escalates to L2, sums tokens/calls, blocks L2 ALLOW downgrade!
+        sig_esc = patrol.build_patrol_signal(
+            detector="malware",
+            rule_code="UNSIGNED_AGENT_ESC",
+            severity="HIGH",
+            confidence=0.82,
+            attribution_verified=False,
+            entity_key="exe:esc-1",
+            target_id="host1",
+            raw_summary="Unsigned launch agent with suspicious socket",
+            requires_llm_triage=True,
+            ts=1000,
+        )
+        rep1 = eng.run_once(now=1000, extra_signals=[sig_esc])
+        assert tiers_seen == ["L1", "L2"]
+        assert rep1.model_calls == 2
+        assert rep1.tokens_spent == sum(d.tokens_in + d.tokens_out for d in rep1.triage_decisions)
+        assert rep1.tokens_spent >= (120 + 40 + 220 + 60)
+        assert rep1.usd_spent > 0.0
+        assert [d.tier for d in rep1.triage_decisions] == ["L1", "L2"]
+        l2_dec = rep1.triage_decisions[1]
+        assert l2_dec.downgrade_blocked is True
+        assert l2_dec.action == "HOLD"
+        assert l2_dec.severity == "HIGH"
+        assert l2_dec.confidence >= 0.82
+        # Normal L1/L2 decisions omit fallback_reason in serialized JSON.
+        rep1_dict = rep1.to_dict()
+        assert all("fallback_reason" not in item for item in rep1_dict["triage_decisions"])
+
+        # 3. Second CRITICAL signal hits max_l2_per_detector_hour=1 cap -> L1 succeeds, L2 skipped cleanly without losing L1 or mode!
+        tiers_seen.clear()
+        sig_cap = patrol.build_patrol_signal(
+            detector="malware",
+            rule_code="CRITICAL_SECOND",
+            severity="CRITICAL",
+            confidence=0.90,
+            attribution_verified=False,
+            entity_key="exe:esc-2",
+            target_id="host1",
+            raw_summary="Second critical malware signal under L2 detector cap",
+            requires_llm_triage=True,
+            ts=1005,
+        )
+        rep2 = eng.run_once(now=1005, extra_signals=[sig_cap])
+        assert tiers_seen == ["L1"]
+        assert rep2.model_calls == 1
+        assert [d.tier for d in rep2.triage_decisions] == ["L1"]
+        assert eng.mode == patrol.PatrolMode.FULL_AUTONOMOUS
+        assert "HOLD:host1" in rep2.holds_triggered
+
+        # 4. Deterministic fallback serializes non-empty fallback_reason in PatrolCycleReport.to_dict().
+        det_eng = patrol.PatrolEngine(db, deterministic_only=True, raise_nofile_limit=False)
+        sig_det = patrol.build_patrol_signal(
+            detector="ports",
+            rule_code="DET_CHECK",
+            severity="HIGH",
+            confidence=0.80,
+            attribution_verified=False,
+            entity_key="port:9999",
+            target_id="host1",
+            raw_summary="Deterministic fallback serialization test",
+            requires_llm_triage=True,
+            ts=1010,
+        )
+        rep_det = det_eng.run_once(now=1010, extra_signals=[sig_det])
+        det_dict = rep_det.to_dict()
+        assert len(det_dict["triage_decisions"]) == 1
+        assert det_dict["triage_decisions"][0]["fallback_reason"] == "DETERMINISTIC_SENTINEL_MODE"

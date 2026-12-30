@@ -13,5 +13,6 @@ build/
 *.dpapi
 .vault.locked
 .env*
+!.env.example
 private/
 .karak_backups/

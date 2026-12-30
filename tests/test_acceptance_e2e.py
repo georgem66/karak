@@ -269,10 +269,15 @@ def test_acceptance_private_sanctuary_and_public_docs(tmp_path: Path) -> None:
     assert "private/" not in sanitized.lower()
     assert "[REDACTED:PRIVATE_PATH]" in sanitized
 
-    # Public documentation must contain zero private/ path references.
-    for doc_path in (REPO_ROOT / "docs" / "ARTEX_SYNTHESIS.md", REPO_ROOT / "README.md"):
+    # Public documentation must contain zero private/ path references and zero legacy artex references.
+    assert not (REPO_ROOT / "docs" / "ARTEX_SYNTHESIS.md").exists()
+    public_docs = sorted(REPO_ROOT.glob("*.md")) + sorted((REPO_ROOT / "docs").glob("*.md"))
+    assert any(p.name == "README.md" for p in public_docs)
+    assert any(p.name == "ARCHITECTURE.md" for p in public_docs)
+    for doc_path in public_docs:
         doc_text = doc_path.read_text(encoding="utf-8")
-        assert "private/" not in doc_text.lower()
+        assert "private/" not in doc_text.lower(), f"private/ reference found in {doc_path}"
+        assert "artex" not in doc_text.lower(), f"legacy artex reference found in {doc_path}"
 
 
 def test_acceptance_cli_subprocesses(tmp_path: Path) -> None:
